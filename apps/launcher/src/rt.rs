@@ -296,11 +296,14 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
 
 /// For cards under 10 GB, a safe mode: the layer takes no more than the card's memory less 1.5 GB as its budget
 /// (`VICTORY_VRAM_BUDGET_MB`: the texture line, the card copies of title buffers and the targets' reserve are all
-/// sized from it), textures picked by index up to 65 % of that, card copies of title buffers up to 768 MB, and large
-/// textures one level down (unless the player chose a level). On an RTX 3060 Ti the game held 6.4 GB of the card and
-/// 11 GB of the PC's memory shared with it (a 16 GB card: 11.2 and 5), the system moved the card's budget dozens of
-/// times a second, and the whole PC hung (a player's friend, 2026-11-28). RAZDA4A XEN's 8 GB Safe Mode: 65 %,
-/// 768 MB.
+/// sized from it), and large textures one level down (unless the player chose a level). On an RTX 3060 Ti the game
+/// held 6.4 GB of the card and 11 GB of the PC's memory shared with it (a 16 GB card: 11.2 and 5), the system moved
+/// the card's budget dozens of times a second, and the whole PC hung (a player's friend, 2026-11-28).
+///
+/// Measured with that friend's settings, the budget held to 6,656 MB (2026-11-28): the cap alone, 16.0 fps (none:
+/// 15.9) with 6.3 GB of textures on the card (none: 12.2 GB). With textures at 65 % and card buffer copies at 768 MB
+/// as well (RAZDA4A XEN's 8 GB Safe Mode), 9.2 fps: new textures waited for room for good, 75,000 waits for new memory
+/// (152 s), and copying back went from 6 to 27 ms a frame. So the cap alone.
 fn low_vram_args(vram_gb: f64, mip_drop: u32) -> Vec<String> {
     if !(vram_gb > 0.0 && vram_gb < 10.0) {
         return Vec::new();
@@ -312,8 +315,6 @@ fn low_vram_args(vram_gb: f64, mip_drop: u32) -> Vec<String> {
         out.push(kv);
     };
     set(format!("VICTORY_VRAM_BUDGET_MB={budget_mb}"));
-    set("VICTORY_TEXTURE_ROOM_PERCENT=65".into());
-    set("VICTORY_CARD_BUFFERS_MB=768".into());
     if mip_drop == 0 {
         set("VICTORY_TEXTURE_MIP_DROP=1".into());
     }
@@ -372,8 +373,8 @@ mod tests {
     #[test]
     fn only_small_cards_get_a_lower_texture_line() {
         let a = super::low_vram_args(8.0, 0);
-        assert!(a.iter().any(|x| x == "VICTORY_VRAM_BUDGET_MB=6656") && a.iter().any(|x| x == "VICTORY_TEXTURE_ROOM_PERCENT=65"));
-        assert!(a.iter().any(|x| x == "VICTORY_CARD_BUFFERS_MB=768") && a.iter().any(|x| x == "VICTORY_TEXTURE_MIP_DROP=1"));
+        assert!(a.iter().any(|x| x == "VICTORY_VRAM_BUDGET_MB=6656") && a.iter().any(|x| x == "VICTORY_TEXTURE_MIP_DROP=1"));
+        assert!(!a.iter().any(|x| x.starts_with("VICTORY_TEXTURE_ROOM_PERCENT") || x.starts_with("VICTORY_CARD_BUFFERS_MB")));
         assert!(!super::low_vram_args(8.0, 2).iter().any(|x| x.starts_with("VICTORY_TEXTURE_MIP_DROP")));
         assert!(super::low_vram_args(16.0, 0).is_empty() && super::low_vram_args(0.0, 0).is_empty());
     }
