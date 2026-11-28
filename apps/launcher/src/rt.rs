@@ -97,6 +97,10 @@ const FAST: &[(&str, &str)] = &[
     ("VICTORY_REFRESH_SET", "1"),
     ("VICTORY_TITLE_WRITE_RANGE", "1"),
     ("VICTORY_UNDER_PARTS", "1"),
+    // Fills behind a copy at its place done on the card from the copy's source, and the steps in their order: fewer
+    // submissions refused and waited for (+3-5 %, 2026-11-28 pl-* runs; the waits are the hitches of busy streets).
+    ("VICTORY_PLACED_READS", "1"),
+    ("VICTORY_PLACED_ORDER", "1"),
     ("VICTORY_SEND_THREAD", "1"),
 ];
 
@@ -283,23 +287,37 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     // AMD's FidelityFX DLLs for FSR 3 frame generation, where the launcher fetched them.
     cmd.env("VICTORY_FIDELITYFX_DIR", crate::fsr::dir());
     cmd.arg("play").arg(crate::game::game_exe(game_dir)).args(args(&cfg.rt, cfg.rt.series_s, cfg.kbm, cfg.rt.cut_hold));
-    cmd.args(low_vram_args(crate::hardware::vram_gb()));
+    cmd.args(low_vram_args(crate::hardware::vram_gb(), cfg.rt.mip_drop));
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
     Ok(cmd)
 }
 
-/// For cards under 10 GB: textures picked by index only up to 70% of the card's budget (the layer's line is 90% of
-/// it there). An RTX 3060 Ti's 1.5-2 hour sessions went past its 7.1 GB budget (7.2-7.4 GB in use), and the card's
-/// time per frame went from 4-8 ms to 20-26 ms as Windows moved its memory out (a player's friend, 2026-11-28);
-/// RAZDA4A XEN's 8 GB Safe Mode keeps 65%.
-fn low_vram_args(vram_gb: f64) -> Vec<String> {
-    if vram_gb > 0.0 && vram_gb < 10.0 {
-        vec!["--set".into(), "VICTORY_TEXTURE_ROOM_PERCENT=70".into()]
-    } else {
-        Vec::new()
+/// For cards under 10 GB, a safe mode: the layer takes no more than the card's memory less 1.5 GB as its budget
+/// (`VICTORY_VRAM_BUDGET_MB`: the texture line, the card copies of title buffers and the targets' reserve are all
+/// sized from it), textures picked by index up to 65 % of that, card copies of title buffers up to 768 MB, and large
+/// textures one level down (unless the player chose a level). On an RTX 3060 Ti the game held 6.4 GB of the card and
+/// 11 GB of the PC's memory shared with it (a 16 GB card: 11.2 and 5), the system moved the card's budget dozens of
+/// times a second, and the whole PC hung (a player's friend, 2026-11-28). RAZDA4A XEN's 8 GB Safe Mode: 65 %,
+/// 768 MB.
+fn low_vram_args(vram_gb: f64, mip_drop: u32) -> Vec<String> {
+    if !(vram_gb > 0.0 && vram_gb < 10.0) {
+        return Vec::new();
     }
+    let budget_mb = ((vram_gb * 1024.0) as u64).saturating_sub(1536).max(4096);
+    let mut out = Vec::new();
+    let mut set = |kv: String| {
+        out.push("--set".to_owned());
+        out.push(kv);
+    };
+    set(format!("VICTORY_VRAM_BUDGET_MB={budget_mb}"));
+    set("VICTORY_TEXTURE_ROOM_PERCENT=65".into());
+    set("VICTORY_CARD_BUFFERS_MB=768".into());
+    if mip_drop == 0 {
+        set("VICTORY_TEXTURE_MIP_DROP=1".into());
+    }
+    out
 }
 
 /// The crash files the layer leaves beside its exe (`crash-<run>.log`, `crash-<run>.dmp`) written after `since`.
@@ -353,8 +371,11 @@ mod tests {
 
     #[test]
     fn only_small_cards_get_a_lower_texture_line() {
-        assert_eq!(super::low_vram_args(8.0), ["--set", "VICTORY_TEXTURE_ROOM_PERCENT=70"]);
-        assert!(super::low_vram_args(16.0).is_empty() && super::low_vram_args(0.0).is_empty());
+        let a = super::low_vram_args(8.0, 0);
+        assert!(a.iter().any(|x| x == "VICTORY_VRAM_BUDGET_MB=6656") && a.iter().any(|x| x == "VICTORY_TEXTURE_ROOM_PERCENT=65"));
+        assert!(a.iter().any(|x| x == "VICTORY_CARD_BUFFERS_MB=768") && a.iter().any(|x| x == "VICTORY_TEXTURE_MIP_DROP=1"));
+        assert!(!super::low_vram_args(8.0, 2).iter().any(|x| x.starts_with("VICTORY_TEXTURE_MIP_DROP")));
+        assert!(super::low_vram_args(16.0, 0).is_empty() && super::low_vram_args(0.0, 0).is_empty());
     }
 
     #[test]
