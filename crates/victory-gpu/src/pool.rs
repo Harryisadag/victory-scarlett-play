@@ -855,6 +855,7 @@ pub(crate) unsafe fn texture(
             Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES | crate::host::not_resident(),
         };
         let mut heap: Option<ID3D12Heap> = None;
+        let _span = crate::timeline::span("new block of texture memory (under the pool's lock)");
         // SAFETY: plain creation.
         if let Err(e) = unsafe { device.CreateHeap(&desc, &mut heap) } {
             crate::residency::allocation_error(&e);

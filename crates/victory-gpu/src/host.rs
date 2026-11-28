@@ -262,6 +262,7 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
         return Ok(());
     }
     let started = std::time::Instant::now();
+    let _span = crate::timeline::span("new memory: mapped (waited for)");
     let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: plain object creation; the objects the list names are kept.
     unsafe {
@@ -339,6 +340,7 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
         return Ok(());
     }
     let started = std::time::Instant::now();
+    let _span = crate::timeline::span("new memory: made resident");
     let object: ID3D12Pageable = object.cast()?;
     // SAFETY: a live heap or resource of the device's.
     let made = unsafe { device.MakeResident(&[Some(object)]) };
