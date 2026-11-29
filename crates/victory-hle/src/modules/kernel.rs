@@ -438,6 +438,91 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
 
+/// Whether the title's thread affinities are kept in user space and not given
+/// to Windows (`VICTORY_TITLE_AFFINITY=ignore`; off by default: as asked).
+///
+/// The title pins its threads by the console's layout: on a Ryzen 7 3700X
+/// (16 logical processors) eight workers on processors 0-7 (four cores and
+/// their siblings), its main thread and ten others on 8-12, one on 13, and
+/// none on 14-15, while our 135 threads run anywhere (read from a run,
+/// 2026-11-29). Ignored, Windows spreads the title's threads over every core.
+/// After crossducking/RAZDA4A-XEN 49cd123be (Stage 3.6, GPL), which keeps
+/// each thread's asked mask to answer the title's own queries with.
+fn affinity_ignored() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_TITLE_AFFINITY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("ignore")))
+}
+
+/// The affinity each title thread asked for, by thread id ([`affinity_ignored`]).
+fn asked_affinities() -> &'static std::sync::Mutex<std::collections::HashMap<u32, (usize, u16)>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, (usize, u16)>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+/// [`affinity_ignored`]; else the host's.
+#[cfg(windows)]
+pub extern "system" fn SetThreadGroupAffinity(
+    thread: *mut c_void,
+    affinity: *const windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY,
+    previous: *mut windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY,
+) -> i32 {
+    use windows_sys::Win32::System::Threading as t;
+    if !affinity_ignored() || affinity.is_null() {
+        // SAFETY: as the title passes them.
+        return unsafe { t::SetThreadGroupAffinity(thread, affinity, previous) };
+    }
+    // SAFETY: a thread handle of the title's.
+    let id = unsafe { t::GetThreadId(thread) };
+    // SAFETY: checked non-null above.
+    let asked = unsafe { &*affinity };
+    let before = {
+        let mut map = asked_affinities().lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(id, (asked.Mask, asked.Group))
+    };
+    if !previous.is_null() {
+        let (mask, group) = match before {
+            Some(b) => b,
+            None => {
+                // What Windows has for it: the whole process's set.
+                let mut now: windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY = unsafe { std::mem::zeroed() };
+                // SAFETY: a thread handle and a struct of ours.
+                unsafe { t::GetThreadGroupAffinity(thread, &mut now) };
+                (now.Mask, now.Group)
+            }
+        };
+        // SAFETY: the title's out parameter.
+        unsafe {
+            (*previous).Mask = mask;
+            (*previous).Group = group;
+        }
+    }
+    1
+}
+
+/// The affinity the title asked for, while [`affinity_ignored`]; else the host's.
+#[cfg(windows)]
+pub extern "system" fn GetThreadGroupAffinity(
+    thread: *mut c_void,
+    affinity: *mut windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY,
+) -> i32 {
+    use windows_sys::Win32::System::Threading as t;
+    // SAFETY: as the title passes them.
+    let ok = unsafe { t::GetThreadGroupAffinity(thread, affinity) };
+    if ok != 0 && affinity_ignored() && !affinity.is_null() {
+        // SAFETY: a thread handle of the title's.
+        let id = unsafe { t::GetThreadId(thread) };
+        if let Some(&(mask, group)) = asked_affinities().lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            // SAFETY: the title's out parameter, filled above.
+            unsafe {
+                (*affinity).Mask = mask;
+                (*affinity).Group = group;
+            }
+        }
+    }
+    ok
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -446,6 +531,7 @@ pub(crate) fn module() -> HleModule {
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
             "api-ms-win-core-processthreads-*",
+            "api-ms-win-core-processtopology-*",
             "api-ms-win-core-debug-*",
             "api-ms-win-core-errorhandling-*",
             "api-ms-win-crt-runtime-*",
@@ -473,6 +559,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
+            hle_export!(SetThreadGroupAffinity),
+            hle_export!(GetThreadGroupAffinity),
         ],
     }
 }

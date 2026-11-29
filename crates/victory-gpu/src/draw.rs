@@ -376,6 +376,26 @@ const BAKE_GEOMETRY_SHADERS: [&str; 2] = ["089d6271be6650ef", "d4111a6e6ea49d91"
 /// made for a bake draw.
 pub(crate) static EARLY_TEXTURE_PASSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
+/// The latest frame whose heap pass ran the texture pass (`State::heap_buffers`).
+static LAST_WORLD_HEAP_TEX_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Whether the heap pass ran the texture pass this frame or the two before: in the
+/// open world it runs every frame, and the early pass at the frame's first draw
+/// then goes over the same slots again.
+fn world_pass_active(frame: u64) -> bool {
+    let last = LAST_WORLD_HEAP_TEX_FRAME.load(Ordering::Relaxed);
+    last != u64::MAX && frame <= last.saturating_add(2)
+}
+
+/// `VICTORY_EARLY_SKIP_WORLD=1` (off by default): the early texture pass at a
+/// frame's first draw is left out while the heap pass runs the texture pass
+/// every frame (a bake draw's pass stays). After crossducking/RAZDA4A-XEN
+/// 032732a84 (Stage 3.8, GPL): -93.5 % early passes in world frames, about
+/// 13.5 ms a frame of list-thread work there (6-core Ryzen 5 5600).
+fn early_skip_world() -> bool {
+    crate::asked_for!("VICTORY_EARLY_SKIP_WORLD")
+}
+
 /// Whether a buffer range a shader names through an unordered access view
 /// is given to shaders as written (snapshot before the submission, compare
 /// and write back after) only if that shader's code can store to buffers.
@@ -2545,6 +2565,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let refreshed = std::time::Instant::now();
         stage.next("the heap pass: textures");
+        LAST_WORLD_HEAP_TEX_FRAME.store(frame, Ordering::Relaxed);
         let _ = self.heap_textures(list, heap, host, None);
         stage.end();
         #[cfg(feature = "diagnostics")]
@@ -3053,7 +3074,7 @@ impl State {
             BAKED_MS.fetch_add(began.elapsed().as_millis() as u64, Ordering::Relaxed);
             return;
         }
-        let budget = if first && early_ms > 0 {
+        let budget = if first && early_ms > 0 && !(early_skip_world() && world_pass_active(frame)) {
             (early_ms, 64 << 20)
         } else {
             return;
