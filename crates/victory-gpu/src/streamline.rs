@@ -1168,10 +1168,43 @@ fn reflex_options(mode: u32) -> abi::ReflexOptions {
     abi::ReflexOptions {
         base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
         mode,
-        frame_limit_us: 0,
+        frame_limit_us: if mode != 0 { frame_limit_us() } else { 0 },
         use_markers_to_optimize: false,
         virtual_key: 0,
         id_thread: 0,
+    }
+}
+
+/// `VICTORY_FG_LIMIT_FPS=<n>`: Reflex holds the rendered frames to n a second (its frame limit, `frameLimitUs`),
+/// so that they come evenly; unset or 0: no limit, as before. With frame generation a made frame goes halfway
+/// between two rendered ones; nothing paced the title, so rendered frames 60-90 ms apart made the shown ones
+/// uneven too. A limit a little under the usual rate makes most rendered frames come at the same interval; only
+/// frames slower than it still come late. From ProjectLeonida/mandy 5b4e0b059 (after Leandroazc/Azc-Low-End's
+/// pacing notes, GPL-3.0).
+fn frame_limit_us() -> u32 {
+    static US: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *US.get_or_init(|| {
+        let fps = std::env::var("VICTORY_FG_LIMIT_FPS").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        let us = frame_limit_us_for(fps);
+        if us != 0 {
+            tracing::info!(rendered_fps = 1_000_000.0 / f64::from(us), "Reflex paces the rendered frames to this rate (VICTORY_FG_LIMIT_FPS)");
+        }
+        us
+    })
+}
+
+/// [`frame_limit_us`] for `fps` rendered frames a second (0 or less, or not a number: no limit).
+fn frame_limit_us_for(fps: f64) -> u32 {
+    if fps.is_finite() && fps > 0.0 { (1_000_000.0 / fps.clamp(1.0, 1000.0)).round() as u32 } else { 0 }
+}
+
+#[cfg(test)]
+mod frame_limit_tests {
+    #[test]
+    fn a_frame_limit_is_microseconds_per_rendered_frame() {
+        use super::frame_limit_us_for as f;
+        assert_eq!((f(0.0), f(-3.0), f(f64::NAN)), (0, 0, 0));
+        assert_eq!((f(15.0), f(14.0), f(0.5)), (66_667, 71_429, 1_000_000));
     }
 }
 
