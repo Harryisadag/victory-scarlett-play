@@ -3628,7 +3628,14 @@ impl HostHeap {
                         m.recording = recording;
                         m.listed.ready = (0, 0, false);
                         m.listed.tabled = None;
-                        ACROSS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let kept = ACROSS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if kept.is_power_of_two() && kept >= 1 << 16 {
+                            tracing::info!(
+                                kept,
+                                made_again = ACROSS[1].load(std::sync::atomic::Ordering::Relaxed),
+                                "views kept across recordings and found good, since the start (VICTORY_LIST_VIEWS_ACROSS)"
+                            );
+                        }
                     } else {
                         ACROSS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -3643,7 +3650,7 @@ impl HostHeap {
                 if matches!(view, View::Constant(..)) {
                     return None;
                 }
-                if views.next + 2 > ListViews::SLOTS {
+                if views.next + 2 > ListViews::slots() {
                     // Full: begun again (the descriptors were copied where they were used, by value).
                     if !across {
                         return None;
@@ -7244,7 +7251,14 @@ struct ListViews {
 }
 
 impl ListViews {
-    const SLOTS: u32 = 8192;
+    /// 8,192 slots (4,096 views and their twins) for one recording; across
+    /// recordings ([`list_views_across`]) 65,536: a frame makes some 40,000
+    /// views (monte-alt/vesper's count, v0.7.0), and 8,192 filled and were
+    /// cleared whole several times a frame, so nearly nothing was found again
+    /// (why the switch measured nothing, 2026-11-28).
+    fn slots() -> u32 {
+        if list_views_across() { 65_536 } else { 8_192 }
+    }
 
     fn new() -> Option<ListViews> {
         let host = host()?;
@@ -7254,7 +7268,7 @@ impl ListViews {
                 .device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: Self::SLOTS,
+                    NumDescriptors: Self::slots(),
                     ..Default::default()
                 })
                 .ok()?;
@@ -7265,7 +7279,7 @@ impl ListViews {
     }
 
     fn slot(&self, i: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
-        debug_assert!(i < Self::SLOTS && !windows::core::Interface::as_raw(&self.heap).is_null());
+        debug_assert!(i < Self::slots() && !windows::core::Interface::as_raw(&self.heap).is_null());
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + i as usize * self.step }
     }
 }
