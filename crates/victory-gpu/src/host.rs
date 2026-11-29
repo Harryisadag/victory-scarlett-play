@@ -3663,6 +3663,55 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
     (!placed.is_empty() && place::read_by(runs, placed)).then_some(WHY_READ)
 }
 
+/// `VICTORY_COPY_FAST=1` (off by default): the refresh filters say their
+/// spans unchanged or not with the journal read once to a group of them
+/// ([`filter_unchanged`]), not once a span.
+fn copy_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_FAST").is_some_and(|v| v == "1"))
+}
+
+/// Those of `spans` that would copy something ([`Shadow::nothing_new_in`]).
+/// The journal is read once ([`crate::watch::journal_read`]) to [`CHUNK`]
+/// spans, and the groups run on the threads of `wide`
+/// ([`crate::shadow::wide_each`]) when the spans are many: a flush has
+/// thousands, and each of their asks taking the journal's lock (and the
+/// copy's, under it) once a span kept the threads waiting on the lock
+/// instead of on the answer.
+fn filter_unchanged(spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+    const FEW: usize = 256;
+    const CHUNK: usize = 64;
+    let all = spans.len();
+    if all <= FEW {
+        let j = crate::watch::journal_read();
+        let mut v = spans;
+        v.retain(|(shadow, from, to)| !shadow.nothing_new_in(*from, *to - *from, &j));
+        return v;
+    }
+    let spans = std::sync::Arc::new(spans);
+    let keep: std::sync::Arc<Vec<std::sync::atomic::AtomicBool>> =
+        std::sync::Arc::new((0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect());
+    let s_ref = spans.clone();
+    let k_ref = keep.clone();
+    crate::shadow::wide_each(all.div_ceil(CHUNK), move |c| {
+        let j = crate::watch::journal_read();
+        for i in (c * CHUNK)..((c + 1) * CHUNK).min(s_ref.len()) {
+            let (shadow, from, to) = &s_ref[i];
+            if !shadow.nothing_new_in(*from, *to - *from, &j) {
+                k_ref[i].store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    let mut v = std::sync::Arc::try_unwrap(spans).unwrap_or_else(|a| (*a).clone());
+    let mut idx = 0usize;
+    v.retain(|_| {
+        let k = keep[idx].load(Ordering::Relaxed);
+        idx += 1;
+        k
+    });
+    v
+}
+
 /// With flights in the air, after the submission's write-watch asking:
 /// whether `runs` refresh a range of a host copy that a flight's shaders
 /// may write and that the title wrote since it was last copied. The
@@ -9641,8 +9690,15 @@ impl Batch {
         // many: then beside the others.
         const FEW: usize = 256;
         let mut spans = spans;
-        let many = spans.len() > FEW;
-        if !many {
+        let mut many = spans.len() > FEW;
+        if copy_fast() {
+            // All of them said so first, the journal read once to a group of
+            // them ([`filter_unchanged`]): none is looked at twice.
+            let all = spans.len();
+            spans = filter_unchanged(spans);
+            many = false;
+            FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
+        } else if !many {
             let all = spans.len();
             spans.retain(|(shadow, from, to)| !lean::polled(lean::Poll::Front, shadow, *from, *to - *from));
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
@@ -9797,7 +9853,13 @@ impl Batch {
         // once a frame: on the threads, below.)
         const FEW: usize = 256;
         let light = crate::watch::light();
-        if light && self.refreshes.len() <= FEW {
+        if light && copy_fast() && !self.refreshes.is_empty() {
+            let started = std::time::Instant::now();
+            let all = self.refreshes.len();
+            self.refreshes = filter_unchanged(std::mem::take(&mut self.refreshes));
+            PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
+        } else if light && self.refreshes.len() <= FEW {
             let started = std::time::Instant::now();
             let all = self.refreshes.len();
             self.refreshes.retain(|(shadow, from, to)| !lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from));
@@ -9826,13 +9888,17 @@ impl Batch {
             let before = PREPARING[0].load(Ordering::Relaxed);
             FLUSHES[3].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
             if light {
-                // A number to a free thread, not a job to each copy.
+                // A number to a free thread, not a job to each copy. (With
+                // [`copy_fast`] they were said so above, the journal read
+                // once to a group; asking each again would take its lock
+                // once a copy, which the group spared.)
                 let refreshes = std::mem::take(&mut self.refreshes);
+                let checked = !copy_fast();
                 // Up to FEW copies (the retain above has run): tried here
                 // first ([`lean::spread`]); the heap's thousands are not.
                 lean::spread(refreshes.len(), refreshes.len() <= FEW, move |i| {
                     let (shadow, from, to) = &refreshes[i];
-                    if refreshes.len() > FEW && lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from) {
+                    if checked && refreshes.len() > FEW && lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from) {
                         FLUSHES[2].fetch_add(1, Ordering::Relaxed);
                         return;
                     }
