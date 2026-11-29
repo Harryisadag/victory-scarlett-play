@@ -3621,9 +3621,40 @@ impl HostHeap {
             let fresh = match views.made.get_mut(&words) {
                 Some(m) if m.recording == recording => false,
                 Some(m) => {
-                    let good = m.anchor.is_some()
-                        && super::view_at(words[1], words[2]).as_ref() == Some(&m.view)
-                        && anchor_of(&m.view) == m.anchor;
+                    let now = super::view_at(words[1], words[2]);
+                    let same_view = now.as_ref() == Some(&m.view);
+                    let good = m.anchor.is_some() && same_view && anchor_of(&m.view) == m.anchor;
+                    if !good {
+                        // Why it is made again: no anchor (by kind of view), the record names another view,
+                        // or the view's host copy changed; said at powers of two.
+                        let why = if m.anchor.is_none() {
+                            match &m.view {
+                                View::Shader(..) => 0,
+                                View::Unordered(..) => 1,
+                                View::Placed(false, ..) => 2,
+                                View::Placed(true, ..) => 3,
+                                _ => 4,
+                            }
+                        } else if !same_view {
+                            5
+                        } else {
+                            6
+                        };
+                        let n = REMADE[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if n.is_power_of_two() && n >= 1 << 14 {
+                            let r: Vec<u64> = REMADE.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
+                            tracing::info!(
+                                no_anchor_shader = r[0],
+                                no_anchor_unordered = r[1],
+                                no_anchor_placed = r[2],
+                                no_anchor_placed_unordered = r[3],
+                                no_anchor_other = r[4],
+                                record_changed = r[5],
+                                copy_changed = r[6],
+                                "list views made again, by why, since the start (VICTORY_LIST_VIEWS_ACROSS)"
+                            );
+                        }
+                    }
                     if good {
                         m.recording = recording;
                         m.listed.ready = (0, 0, false);
@@ -4551,6 +4582,9 @@ fn list_views_across() -> bool {
 fn list_views_placed() -> bool {
     crate::asked_for!("VICTORY_LIST_VIEWS_PLACED")
 }
+
+/// Views made again across recordings, by why (see `make_listed`).
+static REMADE: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
 /// Views kept from an earlier recording and found good, and those made again ([`list_views_across`]).
 pub(crate) static ACROSS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
