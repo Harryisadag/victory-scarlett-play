@@ -9713,7 +9713,7 @@ impl Batch {
         // VICTORY_REFRESH_PROBE_TEXTURES): tried here first ([`lean::spread`]).
         // taken before the closure moves `due`.
         let small = !many && (due.is_empty() || lean::textures_small(&due, spans.len()));
-        lean::spread(spans.len() + due.len(), small, move |i| {
+        lean::spread(spans.len() + due.len(), due.len(), small, move |i| {
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
                 due[i].refresh();
@@ -9775,7 +9775,7 @@ impl Batch {
         let started = std::time::Instant::now();
         let before = PREPARING[0].load(Ordering::Relaxed);
         let small = due.len() <= 256;
-        lean::spread(due.len(), small, move |i| {
+        lean::spread(due.len(), due.len(), small, move |i| {
             let (shadow, from, to) = &due[i];
             if !lean::polled(lean::Poll::Ahead, shadow, *from, *to - *from) {
                 Self::update(shadow, *from, *to);
@@ -9896,7 +9896,7 @@ impl Batch {
                 let checked = !copy_fast();
                 // Up to FEW copies (the retain above has run): tried here
                 // first ([`lean::spread`]); the heap's thousands are not.
-                lean::spread(refreshes.len(), refreshes.len() <= FEW, move |i| {
+                lean::spread(refreshes.len(), 0, refreshes.len() <= FEW, move |i| {
                     let (shadow, from, to) = &refreshes[i];
                     if checked && refreshes.len() > FEW && lean::polled(lean::Poll::Barrier, shadow, *from, *to - *from) {
                         FLUSHES[2].fetch_add(1, Ordering::Relaxed);
