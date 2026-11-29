@@ -1345,7 +1345,9 @@ extern "system" fn copy_page_mappings(
 }
 
 /// Whether the title's page-mapping copies are done by a thread of ours behind its call
-/// (`VICTORY_ALIAS_LATER=0`: in the call, as before; needs the line of submissions).
+/// (`VICTORY_ALIAS_LATER=1`; off by default: in the call, as before; needs the line of submissions).
+/// OFF here: on our tree with it on the title never left its loading screen (a queue stood at a
+/// wait that was never met; 2026-11-29 night A/B, 2 of 2 runs and the warm-up).
 ///
 /// While the world streams in (and while the player drives) the title maps 1,000-3,000 pages of
 /// 64 KiB a second this way, each an unmapping and a mapping at 60-300 us (the unmapping flushes
@@ -1361,7 +1363,7 @@ extern "system" fn copy_page_mappings(
 /// title memory outside that order (the passes ahead of a frame) may see a page as it was for a
 /// moment longer; the mapping tells the GPU side when it is there, as every mapping does.
 pub(crate) fn alias_behind() -> bool {
-    line_on() && crate::toggled!("VICTORY_ALIAS_LATER")
+    line_on() && crate::asked_for!("VICTORY_ALIAS_LATER")
 }
 
 extern "system" fn desc(this: This, out: *mut QueueDesc) {
