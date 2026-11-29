@@ -76,7 +76,52 @@ unsafe impl Sync for Host {}
 /// releases reach the host at once, from its own threads, while the host
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
-static RETIRED: Mutex<std::collections::VecDeque<(u64, Retired)>> = Mutex::new(std::collections::VecDeque::new());
+///
+/// Several queues, each under its own lock and in the order it was pushed to: a thread that retires takes one
+/// for good ([`retired_queue`]), and what finishes a submission looks through all of them ([`bury`]). With one
+/// queue under one lock the threads that record the title's lists, which let go of the resources of thousands of
+/// descriptor slots a frame each, waited for each other. `VICTORY_RETIRE_QUEUES=0`: every thread takes the first,
+/// as before. From ProjectLeonida/mandy 620165675 (after KyleS98/VIctory-Neo 9165dd0).
+static RETIRED: [Mutex<std::collections::VecDeque<(u64, Retired)>>; RETIRED_QUEUES] =
+    [const { Mutex::new(std::collections::VecDeque::new()) }; RETIRED_QUEUES];
+const RETIRED_QUEUES: usize = 32;
+
+/// The queue of [`RETIRED`] the calling thread pushes to.
+fn retired_queue() -> usize {
+    static ON: OnceLock<bool> = OnceLock::new();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        // (Plain data: nothing to run when the thread ends.)
+        static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_RETIRE_QUEUES").is_none_or(|v| v != "0")) {
+        return 0;
+    }
+    MINE.with(|mine| {
+        if mine.get() == usize::MAX {
+            mine.set(NEXT.fetch_add(1, Ordering::Relaxed) % RETIRED_QUEUES);
+        }
+        mine.get()
+    })
+}
+
+/// The calling thread's queue of [`RETIRED`].
+fn retired_mine() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(u64, Retired)>> {
+    RETIRED[retired_queue()].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Takes from the front of each of `queues` what waited for submissions up to `finished`.
+fn retired_take(queues: &[Mutex<std::collections::VecDeque<(u64, Retired)>>], finished: u64) -> Vec<(u64, Retired)> {
+    let mut done = Vec::new();
+    for queue in queues {
+        let mut retired = queue.lock().unwrap_or_else(|e| e.into_inner());
+        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
+        if n != 0 {
+            done.extend(retired.drain(..n));
+        }
+    }
+    done
+}
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -483,10 +528,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back((started, Retired::Any(Box::new(object))));
+    retired_mine().push_back((started, Retired::Any(Box::new(object))));
 }
 
 /// [`retire`] for a resource.
@@ -510,7 +552,7 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
         }
         return;
     }
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
+    retired_mine().push_back((started, Retired::Resource(object)));
 }
 
 /// `VICTORY_RETIRE_BATCH=1`: a thread keeps what it retires and hands it to [`RETIRED`] 32 at a time, and when a
@@ -534,7 +576,7 @@ pub(crate) fn flush_retired() {
     if pending.is_empty() {
         return;
     }
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).extend(pending);
+    retired_mine().extend(pending);
 }
 
 /// How many submissions later than it could (the last one that may use it
@@ -556,14 +598,10 @@ fn bury_lag() -> u64 {
 /// those is dropped a little later than it could be.
 fn bury(finished: u64) {
     let finished = finished.saturating_sub(bury_lag());
-    let done: Vec<(u64, Retired)> = {
-        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n == 0 {
-            return;
-        }
-        retired.drain(..n).collect()
-    };
+    let done = retired_take(&RETIRED, finished);
+    if done.is_empty() {
+        return;
+    }
     if bury_thread() {
         // Released on a thread of their own: the relay goes on landing the next flights meanwhile.
         if let Some(tx) = BURIER.get_or_init(start_burier) {
@@ -13048,5 +13086,41 @@ mod zero_gap_tests {
         assert_eq!(dst, [7; 4]);
         super::zero_between(&mut dst, 100, &[]);
         assert_eq!(dst, [0; 4]);
+    }
+}
+
+#[cfg(test)]
+mod retired_queue_tests {
+    use super::{Retired, retired_take};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct Told(&'static str, Arc<Mutex<Vec<&'static str>>>);
+    impl Drop for Told {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+
+    /// What is retired in several queues goes once its own submission is behind it, and what stands behind a
+    /// later number in its queue waits with that one.
+    #[test]
+    fn what_is_retired_in_several_queues_goes_after_its_own_submission() {
+        let gone = Arc::new(Mutex::new(Vec::new()));
+        let queues: [Mutex<VecDeque<(u64, Retired)>>; 3] = [const { Mutex::new(VecDeque::new()) }; 3];
+        let put = |queue: usize, at: u64, name: &'static str| {
+            queues[queue].lock().unwrap().push_back((at, Retired::Any(Box::new(Told(name, gone.clone())))));
+        };
+        put(0, 5, "a5");
+        put(0, 7, "a7");
+        put(1, 6, "b6");
+        put(1, 4, "b4 behind b6");
+        put(2, 3, "c3");
+        drop(retired_take(&queues, 5));
+        let mut first = gone.lock().unwrap().clone();
+        first.sort();
+        assert_eq!(first, ["a5", "c3"]);
+        drop(retired_take(&queues, 7));
+        assert_eq!(gone.lock().unwrap().len(), 5);
     }
 }
