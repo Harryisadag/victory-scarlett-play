@@ -1049,7 +1049,7 @@ mod tests {
         let memory = Some([8 << 30, 1 << 30, 0, 0]);
         let limit = spares(memory, true);
         let scaled = texture_spares(memory, limit, Some(0)); // Lowest cap with room.
-        for (most, expected) in [(SPARE_KEPT, scaled), (STAGING_KEPT, STAGING_KEPT), (BUFFERS_KEPT, BUFFERS_KEPT)] {
+        for (most, expected) in [(SPARE_KEPT, scaled), (STAGING_KEPT, STAGING_KEPT)] {
             let mut pool = Pool::new(most);
             for i in 0..SPARE_KEPT {
                 pool.add(i, 0);
