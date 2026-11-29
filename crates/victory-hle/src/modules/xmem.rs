@@ -1631,6 +1631,73 @@ fn alias_runs() -> bool {
     *ON
 }
 
+/// [`map_aliases`] in two steps (`victory_gpu::resource::LaterPageMapper`): the pages the ranges
+/// are to show are looked up now, while their sources show them (the title maps other pages into
+/// its pool next); what comes back maps them, once, on whichever thread calls it.
+pub fn map_aliases_later(ranges: &[(u64, u64, u64)]) -> Box<dyn FnOnce() -> bool + Send> {
+    if ranges.iter().any(|&(to, from, _)| to as usize % PAGE != 0 || (from != 0 && from as usize % PAGE != 0)) {
+        // Not on pages: as before, in the call.
+        let done = map_aliases(ranges);
+        return Box::new(move || done);
+    }
+    let mut ok = true;
+    let mut pages: Vec<(usize, Option<Slice>)> = Vec::new();
+    {
+        let physical = physical();
+        'ranges: for &(to, from, len) in ranges {
+            let (to, from, len) = (to as usize, from as usize, len as usize);
+            for k in (0..len).step_by(PAGE) {
+                let slice = match from {
+                    0 => None,
+                    _ => match physical.slice_at(from + k) {
+                        Some(slice) => Some(slice),
+                        // As `map_alias`: what follows a source page that is not mapped is left.
+                        None => {
+                            ok = false;
+                            break 'ranges;
+                        }
+                    },
+                };
+                pages.push((to + k, slice));
+            }
+        }
+    }
+    Box::new(move || alias_pages(&pages) && ok)
+}
+
+/// Maps each address of `pages` to what stands beside it (`None`: unmaps it), in order, 16 pages
+/// under one taking of the locks (as `XMemMapPhysicalPages` lets reads in place go between): the
+/// second step of [`map_aliases_later`]. (mandy's ALIAS_SAME, a page left mapped that shows the
+/// same page already, measured 0 of 112,452 pages with this title: not taken.)
+fn alias_pages(pages: &[(usize, Option<Slice>)]) -> bool {
+    let _costed = Costed::begin(None);
+    for part in pages.chunks(16) {
+        let _busy = Busy::begin();
+        let mut physical = physical();
+        // As in `XMemMapPhysicalPages`: no read in place meets the gap.
+        let _changing = victory_gpu::title_memory_remapping();
+        let mut i = 0;
+        while i < part.len() {
+            let to = part[i].0;
+            // The addresses that follow one another: unmapped at once.
+            let mut run = 1;
+            while i + run < part.len() && part[i + run].0 == to + run * PAGE {
+                run += 1;
+            }
+            unmap(&mut physical, to, run * PAGE);
+            for (to, slice) in &part[i..i + run] {
+                if let Some(slice) = slice
+                    && !map(&mut physical, *to, PAGE, slice.clone())
+                {
+                    return false;
+                }
+            }
+            i += run;
+        }
+    }
+    true
+}
+
 /// [`map_alias`] of many ranges, in order.
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
     let _costed = Costed::begin(None);
@@ -3089,6 +3156,55 @@ mod tests {
         assert_eq!(free_run([], PAGE_LIMIT - FIRST_PAGE + FRAMES), None);
         let p = free_run([PAGE_LIMIT - FRAMES], FRAMES).unwrap();
         assert_eq!((p >> 4 & 0x1f_ffff) << 4, p);
+    }
+
+    /// The two steps of a page-mapping copy: what the ranges are to show is looked up at the
+    /// call; the pool mapped to other pages before the mapping is done changes nothing of it. A
+    /// page that shows the same page already stays mapped, and a source of 0 unmaps.
+    #[test]
+    fn page_mappings_done_later_show_what_the_pool_showed_at_the_call() {
+        let mut pages = [0usize; 4];
+        let mut n = 4;
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
+        let reserve = |count: usize| XMemVirtualAlloc(std::ptr::null_mut(), count * PAGE, MEM_RESERVE | PAGES_64K, 0, PAGE_READWRITE);
+        let (pool, heap) = (reserve(2), reserve(3));
+        assert!(!pool.is_null() && !heap.is_null());
+        let at = |p: *mut c_void, page: usize| p.wrapping_byte_add(page * PAGE);
+        assert_eq!(XMemMapPhysicalPages(pool, 2, pages.as_ptr()), pool);
+        // SAFETY: mapped read-write.
+        unsafe {
+            pool.cast::<u8>().write(11);
+            at(pool, 1).cast::<u8>().write(22);
+        }
+        let later = map_aliases_later(&[(heap as u64, pool as u64, (2 * PAGE) as u64)]);
+        // The title goes on: other pages in the pool, written with other bytes.
+        assert_eq!(XMemMapPhysicalPages(pool, 2, pages[2..].as_ptr()), pool);
+        // SAFETY: mapped read-write.
+        unsafe {
+            pool.cast::<u8>().write(33);
+            at(pool, 1).cast::<u8>().write(44);
+        }
+        assert_eq!(query(heap).host.State, MEM_RESERVE);
+        assert!(later());
+        // SAFETY: mapped by the copy.
+        unsafe {
+            assert_eq!(heap.cast::<u8>().read(), 11);
+            assert_eq!(at(heap, 1).cast::<u8>().read(), 22);
+        }
+        assert_eq!(query(at(heap, 2)).host.State, MEM_RESERVE);
+        // The same again: both pages show what they are to show and stay as they are.
+        assert_eq!(XMemMapPhysicalPages(pool, 2, pages.as_ptr()), pool);
+        assert!(map_aliases_later(&[(heap as u64, pool as u64, (2 * PAGE) as u64)])());
+        // SAFETY: still mapped.
+        unsafe { assert_eq!(heap.cast::<u8>().read(), 11) };
+        // A source of 0 unmaps; a source that shows nothing fails and maps nothing after it.
+        assert!(map_aliases_later(&[(at(heap, 1) as u64, 0, PAGE as u64)])());
+        assert_eq!(query(at(heap, 1)).host.State, MEM_RESERVE);
+        // SAFETY: the first page stays.
+        unsafe { assert_eq!(heap.cast::<u8>().read(), 11) };
+        assert_eq!(XMemMapPhysicalPages(pool, 2, std::ptr::null()), pool);
+        assert!(!map_aliases_later(&[(at(heap, 2) as u64, pool as u64, PAGE as u64)])());
+        assert_eq!(query(at(heap, 2)).host.State, MEM_RESERVE);
     }
 
     #[test]
