@@ -74,6 +74,9 @@ pub struct RtSettings {
     /// The title's own motion blur (off by default): it blurs by one frame's movement, so at these frame rates its
     /// smears are twice the console's and break into blocks on camera turns (ProjectLeonida/mandy 504ea0e41).
     pub motion_blur: bool,
+    /// The shader generation the last "build all shaders first" was done for (`crate::SHADER_GEN`): a launcher whose
+    /// engine translates shaders differently ticks that box once by itself.
+    pub shader_gen: u32,
     /// Vice-Tay's memory settings for 16 GB cards (TaynanGT/Vice-Tay scripts/play.ps1, `Get-AutoNvidiaSettings`): the
     /// title's small buffers and read windows in the card's memory, 4 GB of them through Resizable BAR, 3 pipeline
     /// workers. Measured there on an 8-core PC with an RTX 5080: 16 -> 27 fps in one scene. Off: not measured here.
@@ -110,6 +113,7 @@ impl Default for RtSettings {
             clean_skin: false,
             indoor_reflections: false,
             motion_blur: false,
+            shader_gen: 0,
             card_boost: false,
             mip_drop: 0,
             pieces: true,

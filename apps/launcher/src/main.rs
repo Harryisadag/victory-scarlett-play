@@ -81,6 +81,11 @@ fn setup_cli(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
+
+/// Raised whenever the bundled NVIDIA-RT engine's shader translator changes (its cache key moves and every shader
+/// is translated again): 1 = v0.2.2 and earlier, 2 = v0.2.3 (trustno1's translator of 2026-11-29: trees, wave64).
+pub const SHADER_GEN: u32 = 2;
+
 fn main() -> eframe::Result<()> {
     update::tidy();
     let args: Vec<String> = std::env::args().collect();
@@ -161,6 +166,11 @@ impl App {
             save_note: None,
             cfg,
         };
+        // An engine whose shader translator changed (`SHADER_GEN`): every shader is made again, so the next Play builds
+        // them first, once, instead of stuttering through each new one in the world.
+        if app.cfg.engine == Engine::NvidiaRt && app.cfg.rt.shader_gen < SHADER_GEN {
+            app.rt_preload = true;
+        }
         // DLSS, Reflex and NVIDIA-RT's frame pipeline are NVIDIA's: an AMD card starts on Scarlett (its AMD preset).
         if first_start && app.hw.vendor == hardware::Vendor::Amd {
             app.cfg.engine = Engine::Scarlett;
@@ -668,6 +678,10 @@ impl eframe::App for App {
                             self.save_note = Some((true, format!("The save backup before Play failed: {e}")));
                         }
                         let preload = self.cfg.engine == Engine::NvidiaRt && std::mem::take(&mut self.rt_preload);
+                        if preload && self.cfg.rt.shader_gen < SHADER_GEN {
+                            self.cfg.rt.shader_gen = SHADER_GEN;
+                            self.cfg.save();
+                        }
                         // (Not while a preload runs: its progress is shown here.)
                         if self.cfg.minimize_while_playing && !preload {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
