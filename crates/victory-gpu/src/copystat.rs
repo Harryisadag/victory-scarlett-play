@@ -842,6 +842,12 @@ fn log_memory() {
         mb(windows[2]),
     );
     tracing::info!(
+        tracing::info!(
+            "texture memory kept: soft budget {} (VICTORY_TEXTURE_SOFT_MB), sweeps past it {}; empty texture blocks kept now at most {} (VICTORY_SPARE_BLOCKS)",
+            crate::resource::soft_budget().map_or("off".to_owned(), |b| format!("{} MB", b >> 20)),
+            crate::resource::SOFT_SWEEPS.load(Relaxed),
+            crate::pool::spares_now(),
+        );
         "memory: {:.0} MB private ({:.0} MB of it in memory; the PC has {:.0} MB free and {:.0} MB \
          left to commit); host copies of title memory: {} alive {:.0} MB, of them {} windows \
          outside buffers {:.0} MB; snapshot buffers kept: {} reserving {:.0} MB; staging of \
