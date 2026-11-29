@@ -242,6 +242,13 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
             set(k, v);
         }
     }
+    if !rt.motion_blur {
+        // The motion blur's first pass, its downsample (CS_MotionBlurDownSample*, four programs), left out: the later
+        // passes then find no movement and blur nothing. At 12-17 fps the blur's smears are twice the console's and
+        // paste blocks of an older picture on camera turns; leaving out a later pass instead pastes stale tiles.
+        // ProjectLeonida/mandy 504ea0e41 (after voidopcode/vilocity a0aa988, GPL-3.0): clean in 670 frames.
+        set("VICTORY_SKIP_PIPELINES", "51e19585b4753814,aaabcd7a8ec90db8,9f3ecb8d133084bf,2a00e6082220d9a5");
+    }
     if rt.indoor_reflections {
         // Reflections whose rays found nothing held to 0.15 of the light around (engine-rt 8b3e87b5, after kyokyotosh):
         // the frosted, blue-white floors indoors gone in a test from the player's save (1 was too weak).

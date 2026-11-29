@@ -912,6 +912,10 @@ fn ui_rt(ui: &mut egui::Ui, rt: &mut config::RtSettings, nvidia: bool, gpu: &str
         .checkbox(&mut rt.indoor_reflections, "Indoor floor reflections fix (frosted floors; may dull outdoor reflections)")
         .on_hover_text("Reflections that find nothing are held to the room's light instead of the sky's: clean floors indoors. Turn off if cars or windows outdoors look dull")
         .changed();
+    changed |= ui
+        .checkbox(&mut rt.motion_blur, "Motion blur (the game's own; off: no ghosting or blocky smears on camera turns)")
+        .on_hover_text("At these frame rates the game's motion blur smears twice as long as on the console and leaves blocks of an older picture when the camera turns")
+        .changed();
     ui.horizontal(|ui| {
         ui.label("Texture detail:");
         changed |= ui.radio_value(&mut rt.mip_drop, 0, "Full").changed();
