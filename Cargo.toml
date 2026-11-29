@@ -77,3 +77,16 @@ debug = "line-tables-only"
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
+
+# Release with thin link-time optimization and one codegen unit for the hot
+# crates (after Kemerd d6d332f83): `cargo build --profile lto -p victory`.
+# Kept apart until an A/B shows it is worth the longer build.
+[profile.lto]
+inherits = "release"
+lto = "thin"
+
+[profile.lto.package.victory-gpu]
+codegen-units = 1
+
+[profile.lto.package.victory-shader]
+codegen-units = 1
