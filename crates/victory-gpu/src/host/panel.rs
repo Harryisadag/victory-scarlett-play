@@ -511,7 +511,7 @@ fn first_start_of_build() -> bool {
         return false;
     }
     let Some(home) = std::env::var_os("LOCALAPPDATA") else { return false };
-    let build: String = env!("VICTORY_BUILD").chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    let build: String = option_env!("VICTORY_BUILD").unwrap_or(env!("CARGO_PKG_VERSION")).chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     let mark = std::path::Path::new(&home).join("victory").join("advisor-shown").join(build);
     if mark.exists() {
         return false;
@@ -684,7 +684,8 @@ impl Advisor {
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
         let [budget, used, _, _] = host.video_memory().unwrap_or_default();
         let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
-        let dlss = crate::streamline::upscaled_lately().map(|(mode, ..)| mode);
+        // (Our tree has no record of the last upscale: the mode the run was started with.)
+        let dlss = std::env::var("VICTORY_DLSS").ok().filter(|v| v == "1").and_then(|_| std::env::var("VICTORY_DLSS_MODE").ok());
         let dlss = dlss.and_then(|m| {
             ["quality", "balanced", "performance", "ultraperformance", "dlaa"].into_iter().find(|k| m.eq_ignore_ascii_case(k))
         });
