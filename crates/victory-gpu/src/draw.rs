@@ -160,6 +160,23 @@ thread_local! {
     static PASS_BUDGET: std::cell::Cell<Option<(u64, u64, bool)>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether `frame` is new to `seen`, which then holds it. With `peek` the shared word is read first and
+/// written only when the frame changed (`VICTORY_FRAME_PEEK=0`: swapped at every ask, as before).
+///
+/// `State::early_textures` asks at every draw's bind, on every thread that translates lists: the swap wrote
+/// the word's cache line from all of them, some 4,000 times a frame, and each write takes the line from the
+/// other threads. From ProjectLeonida/mandy 1eb891134, after DoubleGhosty/cool_fox ca7e76a (Esteban Viera;
+/// GPL-3.0-or-later).
+fn first_of_frame(seen: &AtomicU64, frame: u64, peek: bool) -> bool {
+    (!peek || seen.load(Ordering::Relaxed) != frame) && seen.swap(frame, Ordering::Relaxed) != frame
+}
+
+/// [`first_of_frame`]'s `peek` (on; `VICTORY_FRAME_PEEK=0`: off).
+fn frame_peek() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FRAME_PEEK").is_none_or(|v| v != "0"))
+}
+
 /// The milliseconds of every frame the pass that uploads textures picked
 /// by index takes before a shader that picks by index has asked for it
 /// (`VICTORY_EARLY_TEXTURES_MS`, 12; 0: never, as before), and the
@@ -2903,7 +2920,7 @@ impl State {
         // frame has several, and together they get `bake_ms`.
         static BAKED_MS: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
-        let first = FRAME.swap(frame, Ordering::Relaxed) != frame;
+        let first = first_of_frame(&FRAME, frame, frame_peek());
         if first {
             BAKED_MS.store(0, Ordering::Relaxed);
         }
@@ -6490,5 +6507,20 @@ mod record_hash_tests {
         // (One record of zeros is among the above.)
         let zeros: Vec<u64> = (2..100).map(|n| of(&vec![[0; 3]; n])).collect();
         assert!(zeros.iter().all(|h| seen.insert(*h)));
+    }
+}
+
+#[cfg(test)]
+mod frame_peek_tests {
+    /// A frame is new once, with the look before the swap and without it.
+    #[test]
+    fn a_frame_is_first_once_whether_the_word_is_read_first_or_not() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        for peek in [false, true] {
+            let seen = AtomicU64::new(u64::MAX);
+            let asks: Vec<bool> = [7, 7, 7, 8, 8, 7].iter().map(|&frame| super::first_of_frame(&seen, frame, peek)).collect();
+            assert_eq!(asks, [true, false, false, true, false, true], "peek {peek}");
+            assert_eq!(seen.load(Ordering::Relaxed), 7);
+        }
     }
 }
