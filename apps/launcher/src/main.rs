@@ -499,6 +499,14 @@ impl eframe::App for App {
                             .checkbox(&mut self.cfg.kbm, "Mouse look (the pointer is locked in the game window - F2 or ~ frees it and locks it again)")
                             .on_hover_text("The mouse moves the camera through the game's own mouse support. Keys can be changed in the F1 menu. Alt+Tab also frees the pointer.")
                             .changed();
+                        changed |= ui
+                            .checkbox(&mut self.cfg.rt.keyboard_icons, "Keyboard icons in the game's button prompts (instead of Xbox buttons)")
+                            .on_hover_text("The game shows its own keyboard keys (W, E, Space...) wherever it shows a button. Animated hold prompts keep their icons.")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut self.cfg.rt.native_mouse, "Mouse & keyboard mode: native mouse aiming (controllers are not read while on)")
+                            .on_hover_text("Raw mouse aiming, weapon wheel and vehicle controls with the mouse. Keys and sensitivity: bindings.ini in the engine's folder ([ and ] change the sensitivity in game, F9 frees the mouse). This mode shows Xbox buttons in prompts.")
+                            .changed();
                     }
                     if scarlett {
                     changed |= ui

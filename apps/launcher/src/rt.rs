@@ -200,6 +200,15 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
         set("VICTORY_MOUSE_CAPTURE", "1");
         set("VICTORY_MOUSE_TOGGLE", "1");
     }
+    // The game's own keyboard keys in its prompts (engine-rt, from trustno1 fea7bb3c0).
+    if rt.keyboard_icons {
+        set("VICTORY_PROMPTS", "keys");
+    }
+    // Mouse and keyboard mode with native mouse aiming (engine-rt, from trustno1 2f0b541b5): bindings.ini in the
+    // engine's own folder; controllers are not read while it is on.
+    if rt.native_mouse {
+        set("VICTORY_MNK", "1");
+    }
     // The official release's loading fix, always (as PLAY.cmd).
     set("VICTORY_PIPELINE_SAMPLER_TABLE", "1");
     // The title's own watchdog ends the process when its main thread stands 30 s (a cold shader cache's first

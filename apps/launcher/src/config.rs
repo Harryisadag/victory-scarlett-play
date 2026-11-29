@@ -77,6 +77,12 @@ pub struct RtSettings {
     /// The shader generation the last "build all shaders first" was done for (`crate::SHADER_GEN`): a launcher whose
     /// engine translates shaders differently ticks that box once by itself.
     pub shader_gen: u32,
+    /// The game's own keyboard keys in its button prompts in place of Xbox buttons (`VICTORY_PROMPTS=keys`; trustno1
+    /// fea7bb3c0). Off by default.
+    pub keyboard_icons: bool,
+    /// Mouse and keyboard mode with native mouse aiming (`VICTORY_MNK=1`; trustno1 after ItsMK1/VIctory-MnK-patches):
+    /// keys and sensitivity in bindings.ini; controllers are not read while it is on. Off by default.
+    pub native_mouse: bool,
     /// Vice-Tay's memory settings for 16 GB cards (TaynanGT/Vice-Tay scripts/play.ps1, `Get-AutoNvidiaSettings`): the
     /// title's small buffers and read windows in the card's memory, 4 GB of them through Resizable BAR, 3 pipeline
     /// workers. Measured there on an 8-core PC with an RTX 5080: 16 -> 27 fps in one scene. Off: not measured here.
@@ -114,6 +120,8 @@ impl Default for RtSettings {
             indoor_reflections: false,
             motion_blur: false,
             shader_gen: 0,
+            keyboard_icons: false,
+            native_mouse: false,
             card_boost: false,
             mip_drop: 0,
             pieces: true,
