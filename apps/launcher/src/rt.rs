@@ -185,6 +185,11 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
         if rt.light == "probes" {
             set("VICTORY_AMBIENT", "");
         }
+        // The white specks indoors: the title lights particles and dust from rays of its own, which without the
+        // structures find the sky from everywhere. Their light held to 4 times the light around (engine-rt, after
+        // KyleS98/VIctory-Neo a6e85c6; ProjectLeonida/mandy dc644c6ee: none left inside Jason's house, nothing else
+        // changed). Outdoors the light around is the sky's and it changes nothing (tested 2026-11-28: same fps).
+        set("VICTORY_AMBIENT_ALPHA", "4");
     }
     // The title reads the mouse device only while the pointer is captured (superboynick's capture, trustno1
     // 06afe633: off unless asked for); the toggle key is this repository's (engine-rt).
@@ -359,7 +364,8 @@ mod tests {
         let no_pieces = args(&RtSettings { pieces: false, ..Default::default() }, false, false, false);
         assert!(no_pieces.contains(&"VICTORY_SEND_THREAD=1".to_owned()) && !no_pieces.iter().any(|x| x.starts_with("VICTORY_PIPELINE_PIECES")));
         assert!(!a.iter().any(|x| x == "--framegen" || x == "--no-framegen-ready" || x == "--series-s"));
-        assert!(a.contains(&"VICTORY_PROBE_RAYS=1".to_owned()) && !a.iter().any(|x| x.starts_with("VICTORY_AMBIENT")));
+        assert!(a.contains(&"VICTORY_PROBE_RAYS=1".to_owned()) && !a.iter().any(|x| x.starts_with("VICTORY_AMBIENT=")));
+        assert!(a.contains(&"VICTORY_AMBIENT_ALPHA=4".to_owned()));
         let fill = args(&RtSettings { light: "fill".into(), ..Default::default() }, false, false, false);
         assert!(!fill.iter().any(|x| x.starts_with("VICTORY_PROBE_RAYS")));
         let probes = args(&RtSettings { light: "probes".into(), ..Default::default() }, false, false, false);
