@@ -545,25 +545,13 @@ struct Sample {
 
 /// The explainer's lines for `s`: a headline, then each cause with what helps.
 fn advice(s: &Sample) -> Vec<String> {
-    let mut out = vec![format!("PERFORMANCE: {:.0} FPS  ({:.1} MS A FRAME)", s.fps, s.ms)];
+    let mut out = vec![format!("{:.0} FPS  ({:.1} MS PER FRAME)", s.fps, s.ms)];
     let mut add = |what: String, help: &str| {
         if out.len() + 2 <= ADVICE_LINES {
             out.push(what);
-            out.push(format!("  HELPS: {help}"));
+            out.push(format!("  TRY: {help}"));
         }
     };
-    if s.making > 0 || s.dropped >= 1.0 {
-        add(
-            format!("PROCESSING SHADERS: {} BEING MADE, {:.0} DRAWS SKIPPED", s.making, s.dropped),
-            "IT PASSES ONCE MADE. THE PRELOAD AT THE START AVOIDS IT",
-        );
-    }
-    if s.budget > 0.0 && s.vram >= s.budget * 0.97 {
-        add(
-            format!("VIDEO MEMORY FULL ({:.1}/{:.1} GB): TEXTURES ARE SWAPPED", s.vram, s.budget),
-            "A LOWER DLSS MODE. CLOSE OTHER APPS THAT USE THE GPU",
-        );
-    }
     let capped = s.cap > 0.0 && s.fps >= s.cap * 0.95;
     let gpu = s.gpu_ms >= s.ms * 0.85 || s.wait_ms >= s.ms * 0.25;
     let gpu_help = if s.rays {
@@ -591,7 +579,7 @@ fn advice(s: &Sample) -> Vec<String> {
         add(gpu_line("LIMIT"), gpu_help);
     } else {
         let help = if s.framegen < 2 {
-            "FRAME GENERATION (F1). LOWER GRAPHICS WILL NOT HELP"
+            "TURN ON FRAME GENERATION IN F1. LOWER GRAPHICS WILL NOT HELP"
         } else {
             "CLOSE BACKGROUND APPS. LOWER GRAPHICS WILL NOT HELP"
         };
@@ -828,10 +816,10 @@ mod tests {
             ..Sample::default()
         };
         let lines = advice(&base);
-        assert!(lines[1].starts_with("GPU IS MAXED"), "{lines:?}");
-        assert!(lines[2].contains("RAY TRACING OFF"), "{lines:?}");
+        assert!(lines[1].starts_with("LIMIT: YOUR GPU"), "{lines:?}");
+        assert!(lines[2].contains("TURN OFF RAY TRACING"), "{lines:?}");
         let cpu = advice(&Sample { gpu_ms: 20.0, ..base });
-        assert!(cpu[1].starts_with("CPU IS THE LIMIT"), "{cpu:?}");
+        assert!(cpu[1].starts_with("LIMIT: YOUR CPU") && cpu[1].contains("WAITS 30"), "{cpu:?}");
         let busy = advice(&Sample { making: 40, dropped: 12.0, vram: 10.0, ..base });
         assert!(busy[1].starts_with("LIMIT: 40 SHADERS") && busy[3].starts_with("ALSO: YOUR GPU") && busy[5].starts_with("ALSO: VIDEO MEMORY"), "{busy:?}");
         assert_eq!(busy.len(), ADVICE_LINES);
