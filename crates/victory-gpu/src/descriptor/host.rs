@@ -4547,6 +4547,11 @@ fn list_views_across() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_LIST_VIEWS_ACROSS"))
 }
 
+/// [`anchor_of`] for placed texture views (`VICTORY_LIST_VIEWS_PLACED=1`; off by default).
+fn list_views_placed() -> bool {
+    crate::asked_for!("VICTORY_LIST_VIEWS_PLACED")
+}
+
 /// Views kept from an earlier recording and found good, and those made again ([`list_views_across`]).
 pub(crate) static ACROSS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
@@ -4554,6 +4559,19 @@ pub(crate) static ACROSS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync
 /// texture's host copy (the object) with its first shown level and base, or a buffer view's host copy (the object)
 /// where the view is made on that copy itself. `None` for any other view: made again in every recording.
 fn anchor_of(view: &View) -> Option<(usize, u64)> {
+    // A shader view of a texture the title placed in its own memory
+    // (`VICTORY_LIST_VIEWS_PLACED=1`, off by default): anchored as the shader
+    // view of the host texture it maps to ([`placed_texture`]: that texture's
+    // copy, first shown level and base). Without it every placed view was made
+    // again in every recording: 7,800 of 11,300 views a frame were remade with
+    // LIST_VIEWS_ACROSS on (2026-11-29), placed views being most of the
+    // title's (tens of millions of placed slots written a session).
+    if let View::Placed(false, ..) = view {
+        if !list_views_placed() {
+            return None;
+        }
+        return placed_texture(view).and_then(|shown| anchor_of(&shown));
+    }
     let View::Shader(resource, desc) = view else { return None };
     let resource = *resource as crate::object::This;
     if let Some(copy) = crate::resource::host_copy(resource) {
