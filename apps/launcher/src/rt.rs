@@ -101,6 +101,9 @@ const FAST: &[(&str, &str)] = &[
     // submissions refused and waited for (+3-5 %, 2026-11-28 pl-* runs; the waits are the hitches of busy streets).
     ("VICTORY_PLACED_READS", "1"),
     ("VICTORY_PLACED_ORDER", "1"),
+    // Helpers of the submitting thread at its priority (mandy df2b3a476 has it on; ICONIC-GDK-NVIDIA sets it): +2.0 %
+    // in three 3-minute pairs on a Ryzen 7 3700X (2026-11-29), and +11 % on a six-core i5 in its source.
+    ("VICTORY_HELPER_PRIORITY", "1"),
     ("VICTORY_SEND_THREAD", "1"),
 ];
 
