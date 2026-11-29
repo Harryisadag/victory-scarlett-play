@@ -9988,12 +9988,21 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
 /// reads). What the runtime's record says is mapped is read in one go each,
 /// and by pieces where that fails; memory it has no record of by pieces.
 pub(crate) fn read_there(src: *const u8, dst: &mut [u8]) -> usize {
-    dst.fill(0);
     let (start, len) = (src as usize, dst.len());
     let mut got = 0;
     let mut runs = crate::inplace::shown_runs(start, len);
     if runs.is_empty() {
         runs.push((start, len));
+    }
+    // Every byte of a run is read or zeroed below, so only what the runs leave out is zeroed here, not the
+    // whole buffer first: one write over all of a texture's bytes less at each read of it
+    // (`VICTORY_READ_ZERO_GAPS=0`: the whole buffer first, as before). From ProjectLeonida/mandy 1eb891134,
+    // after DoubleGhosty/cool_fox e8b62de (Esteban Viera; GPL-3.0-or-later).
+    static GAPS: OnceLock<bool> = OnceLock::new();
+    if *GAPS.get_or_init(|| std::env::var_os("VICTORY_READ_ZERO_GAPS").is_none_or(|v| v != "0")) {
+        zero_between(dst, start, &runs);
+    } else {
+        dst.fill(0);
     }
     for (at, n) in runs {
         let piece = &mut dst[at - start..at - start + n];
@@ -13009,4 +13018,35 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
 pub(crate) fn plane_now() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_PLANE_NOW").is_some_and(|v| v == "1"))
+}
+
+/// Zeros what of `dst` (title memory from `start`) `runs` leave out (address, bytes: in order, inside `dst`;
+/// runs that meet or overlap leave nothing between them).
+fn zero_between(dst: &mut [u8], start: usize, runs: &[(usize, usize)]) {
+    let mut done = 0;
+    for &(at, n) in runs {
+        let from = at - start;
+        if from > done {
+            dst[done..from].fill(0);
+        }
+        done = done.max(from + n);
+    }
+    let rest = done.min(dst.len());
+    dst[rest..].fill(0);
+}
+
+#[cfg(test)]
+mod zero_gap_tests {
+    /// Only what lies before, between and after the runs is zeroed; runs that overlap leave no gap.
+    #[test]
+    fn only_bytes_outside_the_runs_are_zeroed() {
+        let mut dst = [7u8; 16];
+        super::zero_between(&mut dst, 100, &[(102, 3), (104, 2), (110, 4)]);
+        assert_eq!(dst, [0, 0, 7, 7, 7, 7, 0, 0, 0, 0, 7, 7, 7, 7, 0, 0]);
+        let mut dst = [7u8; 4];
+        super::zero_between(&mut dst, 100, &[(100, 4)]);
+        assert_eq!(dst, [7; 4]);
+        super::zero_between(&mut dst, 100, &[]);
+        assert_eq!(dst, [0; 4]);
+    }
 }
