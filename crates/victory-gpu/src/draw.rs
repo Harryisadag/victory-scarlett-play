@@ -140,6 +140,8 @@ pub(crate) struct IndexView {
     format: u32,
 }
 
+/// The host state of a bound render target.
+const RENDER_TARGET: u32 = 0x4;
 /// Host states of a depth target, and of a texture shaders read.
 const DEPTH_WRITE: u32 = 0x10;
 const DEPTH_READ: u32 = 0x20;
@@ -616,6 +618,13 @@ pub(crate) struct State {
     recording: u64,
     /// See [`State::rebinds`].
     rebinds: [u64; 2],
+    /// With [`targets_once`]: the list's epoch ([`HostList::epoch`]) after
+    /// the bound targets and depth were last brought to their states, and
+    /// the depth state asked for then (0: no depth bound).
+    ensured: Option<(u64, u32)>,
+    /// The targets bound before the last [`State::set_targets`], to tell
+    /// whether it bound the same ones (its buffer, kept for the next call).
+    targets_before: Vec<usize>,
 }
 
 impl Drop for State {
@@ -1507,6 +1516,10 @@ impl State {
     /// (25,662 times in a frame of another fork). `VICTORY_BIND_CACHE=0`
     /// sets them every time.
     pub(crate) fn set_targets(&mut self, list: &HostList, handles: &[u64], depth: u64) {
+        // What the draws found of the bound targets' states holds only for
+        // those targets: given back below if the same ones are bound again
+        // (the title sets the same targets again and again).
+        let kept = self.ensured.take();
         let Some(host) = crate::host::host() else {
             return;
         };
@@ -1514,6 +1527,9 @@ impl State {
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
         self.targets_set = true;
+        // The targets bound so far go aside, to be compared with the new.
+        std::mem::swap(&mut self.targets, &mut self.targets_before);
+        let depth_before = self.depth;
         self.targets.clear();
         let mut views = Vec::with_capacity(handles.len());
         let mut keys = Vec::with_capacity(handles.len());
@@ -1560,6 +1576,12 @@ impl State {
             crate::capture::note_target(record.resource);
             Some((texture, record))
         });
+        // The same textures bound again: their states in the list are as
+        // the last draw left them (the depth state asked for is compared
+        // at the next draw).
+        if kept.is_some() && self.targets == self.targets_before && self.depth == depth_before {
+            self.ensured = kept;
+        }
         let now = (keys, dsv.as_ref().map(|(texture, record)| (texture.as_raw() as usize, record.key())));
         static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *CACHE.get_or_init(|| std::env::var("VICTORY_BIND_CACHE").map_or(true, |v| v != "0"))
@@ -1640,6 +1662,9 @@ impl State {
     /// descriptors as they are now, not as they were when the title set
     /// the targets (a descriptor rewritten in between names another view).
     pub(crate) fn replay(&mut self, list: &HostList) {
+        // A new host list: its targets are brought to their states afresh
+        // (also when no targets were set, and `set_targets` is not called).
+        self.ensured = None;
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
@@ -1924,31 +1949,69 @@ impl State {
             // SAFETY: an open list; the view names a live host buffer.
             unsafe { l.IASetIndexBuffer(Some(&view)) };
         }
-        const RENDER_TARGET: u32 = 0x4;
+        // A view that writes neither plane keeps the depth texture
+        // readable: the depth read state, together with the shader read
+        // states if this draw's shaders read the same texture (the write
+        // state put it out of the state those views need, and a move to it
+        // and back for every such draw). 0: no depth bound.
+        let state = if self.depth == 0 {
+            0
+        } else if self.depth_state == DEPTH_READ {
+            let (tested, read) = TESTED_DEPTH.get();
+            if read && tested == self.depth {
+                DEPTH_READ | SHADER_RESOURCE
+            } else {
+                DEPTH_READ
+            }
+        } else {
+            DEPTH_WRITE
+        };
+        // The same targets and depth state, and nothing changed in the list
+        // since they were brought there: going through them again would
+        // find each as wanted and record nothing ([`targets_once`]).
+        let once = targets_once();
+        if once && self.ensured == Some((list.epoch(), state)) && self.targets_held(list, state) {
+            return true;
+        }
         for &t in &self.targets {
             crate::list::ensure_state(list, t as This, RENDER_TARGET);
         }
         if self.depth != 0 {
             // A depth texture shaders also write: what they wrote, first.
             list.twin_use(self.depth as This, false, true);
-            // A view that writes neither plane keeps the texture readable:
-            // the depth read state, together with the shader read states
-            // if this draw's shaders read the same texture (the write state
-            // put it out of the state those views need, and a move to it
-            // and back for every such draw).
-            let state = if self.depth_state == DEPTH_READ {
-                let (tested, read) = TESTED_DEPTH.get();
-                if read && tested == self.depth {
-                    DEPTH_READ | SHADER_RESOURCE
-                } else {
-                    DEPTH_READ
-                }
-            } else {
-                DEPTH_WRITE
-            };
             crate::list::ensure_state(list, self.depth as This, state);
         }
+        // Noted only once every one of them has a host copy (one the list
+        // could not have now may be made by a later draw, which must then
+        // go through them again); a twin is made with its depth texture's
+        // copy, so none appears later. The epoch is read after the moves
+        // above, which move it at a texture's first use in the list.
+        self.ensured = (once
+            && self.targets.iter().all(|&t| crate::resource::made_copy(t as This).is_some())
+            && (self.depth == 0 || crate::resource::made_copy(self.depth as This).is_some()))
+        .then(|| (list.epoch(), state));
         true
+    }
+
+    /// Whether the bound targets and depth are in the list at the states
+    /// the draws want, as [`State::ensured`] says they are: checked in
+    /// diagnostics builds, where one that is not is reported once and gone
+    /// through again; taken as said otherwise.
+    fn targets_held(&self, list: &HostList, depth_state: u32) -> bool {
+        #[cfg(feature = "diagnostics")]
+        {
+            let held = self.targets.iter().all(|&t| list.holds_state(t as This, RENDER_TARGET))
+                && (self.depth == 0 || list.holds_state(self.depth as This, depth_state));
+            if !held {
+                once!("a bound target is not at the state the list noted it at (VICTORY_TARGETS_ONCE)");
+            }
+            held
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            let _ = (list, depth_state);
+            true
+        }
     }
 
     /// A descriptor a shader reads through a table: its host slot made if
@@ -5982,10 +6045,62 @@ mod thread_tests {
 /// The host command signature for one argument of `kind` with records
 /// `stride` bytes apart (no root arguments, so no root signature), made
 /// once.
+///
+/// Asked for at every indirect execution, 4,900-7,300 a frame (`indirect
+/// executions per frame`), and again when one joins the run held before
+/// it, on up to eight recording threads. Each asking took the one lock of
+/// the process-wide table, so those threads queued on each other several
+/// thousand times a frame for a table of a handful of (kind, stride)
+/// pairs. Each thread now looks in a table of its own first (no lock) and
+/// goes to the shared one only for a pair it has not met yet; the shared
+/// table stays the one place a signature is made, so two threads never
+/// make two. The caller still gets a clone (the held execution keeps
+/// one), so the object's reference count is still touched each time:
+/// what goes is the lock every thread shared.
 fn host_signature(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
+    thread_local! {
+        /// This thread's signatures already got from `MADE`, the same
+        /// objects (a few pairs a run, so a scan beats a map).
+        static SEEN: std::cell::RefCell<Vec<((u32, u32), ID3D12CommandSignature)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
     static MADE: std::sync::Mutex<Vec<((u32, u32), ID3D12CommandSignature)>> =
         std::sync::Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    // This thread's own table first. `try_with` fails only while the
+    // thread is being torn down, and `try_borrow` only if something in
+    // here were to ask again inside a borrow: either way the shared
+    // table answers as before.
+    let seen = SEEN
+        .try_with(|seen| {
+            let seen = seen.try_borrow().ok()?;
+            seen.iter().find(|(k, _)| *k == (kind, stride)).map(|(_, s)| s.clone())
+        })
+        .ok()
+        .flatten();
+    if seen.is_some() {
+        return seen;
+    }
+    let signature = made_signature(&MADE, kind, stride)?;
+    // Remember it for this thread's next asking; a failed borrow or a
+    // thread going away only means the shared table is asked again.
+    let _ = SEEN.try_with(|seen| {
+        if let Ok(mut seen) = seen.try_borrow_mut() {
+            if !seen.iter().any(|(k, _)| *k == (kind, stride)) {
+                seen.push(((kind, stride), signature.clone()));
+            }
+        }
+    });
+    Some(signature)
+}
+
+/// The shared table's signature for (`kind`, `stride`), made under its
+/// lock if no thread has made it yet: the one place one is made.
+fn made_signature(
+    made: &std::sync::Mutex<Vec<((u32, u32), ID3D12CommandSignature)>>,
+    kind: u32,
+    stride: u32,
+) -> Option<ID3D12CommandSignature> {
+    let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, s)) = made.iter().find(|(k, _)| *k == (kind, stride)) {
         return Some(s.clone());
     }
@@ -6106,6 +6221,31 @@ struct FreshTable {
     /// tested depth target.
     epoch: u64,
     ready: Vec<((usize, usize, bool, usize), bool)>,
+}
+
+/// Whether a draw's bound targets and depth are left as they are when the
+/// list noted them at the states wanted and nothing in it changed since
+/// (`VICTORY_TARGETS_ONCE=1`; off by default). Each draw otherwise goes
+/// through every bound target and the depth: per texture the resource's
+/// lock of its host copy, a clone of that copy's shared count (all the
+/// translating threads touch it), then the list's lock of its states and a
+/// lookup, and for the depth the same again for its twin; 4,500-7,100
+/// draws a frame do it, inside the 3.5-7.3 us a list call takes on the
+/// translating threads (`list calls translated by threads of ours`).
+/// It holds as [`FreshTable::epoch`] does: [`HostList::epoch`] moves at
+/// every change of a texture's state or a twin in the list (a new or
+/// changed state, a settle, a twin used anew or written, a title copy, a
+/// step run, a placed copy, a reset), and no two lists share a number;
+/// while it stands, going through them again finds each as wanted and
+/// records nothing. It moves too at every first use of a texture by the
+/// list, so a draw that reads a new texture has the next go through them
+/// again: what is saved is the draws that follow one which changed
+/// nothing. Left out with it: `resource::hosted` stamps each texture as
+/// used at every call; with the switch the stamp is that of the first
+/// draw after the targets were bound or the list changed, in the same
+/// frame. Off until a trial shows the list calls faster with it.
+fn targets_once() -> bool {
+    crate::asked_for!("VICTORY_TARGETS_ONCE")
 }
 
 /// Whether a table a list reads again, with nothing changed in the list

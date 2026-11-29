@@ -186,6 +186,27 @@ const SHADER_VISIBLE: u32 = 1;
 /// descriptors, and by [`sync_heaps`]), alone only where heaps come and go.
 static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLock::new(Vec::new());
 
+/// Mirrored writes to shader-visible heaps since the last frame-rate line:
+/// those that went straight to a published host heap, and those that took
+/// the heap's waiting list's lock (`Heap::pending`). The second is added once
+/// per write (it is rare and takes a lock anyway); the first is gathered per
+/// thread and added [`STRAIGHT_BATCH`] at a time, so the lock-free path
+/// writes no shared line, and the count is short by what each thread holds
+/// back. Printed per frame by the submitting thread's split.
+#[cfg(windows)]
+pub(crate) static MIRRORED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// How many straight writes a thread counts by itself before it adds them
+/// to `MIRRORED[0]`.
+#[cfg(windows)]
+const STRAIGHT_BATCH: u64 = 1024;
+
+#[cfg(windows)]
+thread_local! {
+    /// This thread's straight writes not yet added to `MIRRORED[0]`.
+    static STRAIGHT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Makes the host descriptor for what the title wrote at `handle`, if it
 /// is in a shader-visible heap. Keeps `SHADER_HEAPS` locked for the duration
 /// so `Heap::drop` cannot free the heap concurrently.
@@ -204,6 +225,37 @@ fn mirror(handle: u64) {
     let Some(index) = heap.index(handle) else {
         return;
     };
+    // Once the host heap is published, a write goes straight to it and the
+    // waiting list is never locked again: this runs for every view slot the
+    // title writes or copies (11,000-19,000 a frame), on its own recording
+    // threads, and `pending` only matters before the first draw uses the heap.
+    if let Some(host) = heap.host.get() {
+        // A heap whose host heap could not be made mirrors nothing, so only
+        // the writes that reach one are counted.
+        if let Some(host) = host {
+            host.mirror(index, handle, false);
+            // Counted on this thread and added in batches: one shared add
+            // per write would put back the cross-core traffic the lock's
+            // removal took away, only for a log line.
+            let _ = STRAIGHT.try_with(|n| {
+                let now = n.get() + 1;
+                if now >= STRAIGHT_BATCH {
+                    MIRRORED[0].fetch_add(now, std::sync::atomic::Ordering::Relaxed);
+                    n.set(0);
+                } else {
+                    n.set(now);
+                }
+            });
+        }
+        return;
+    }
+    // No host heap seen yet: decide under the lock, as `Heap::host` replays
+    // `pending` and publishes the host heap while it holds the same lock.
+    // So a write that gets here either still finds none (it waits in
+    // `pending` and is replayed before the host heap is published), or finds
+    // it published, which is after the replay; no write is lost or put in
+    // ahead of one that came before it.
+    MIRRORED[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut pending = heap.pending.lock().unwrap_or_else(|e| e.into_inner());
     match heap.host.get() {
         None => pending.push(index),
