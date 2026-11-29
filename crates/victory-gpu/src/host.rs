@@ -7466,6 +7466,23 @@ impl HostList {
         }
     }
 
+    /// Whether title texture `resource`'s host copy is in this list at
+    /// `wanted` (a host state, made legal for the copy as in
+    /// [`HostList::transition`]): false if it has no host copy or the list
+    /// has not used it. For the check of draws that leave their targets as
+    /// they are (`VICTORY_TARGETS_ONCE`, `crate::draw`; Kemerd 73d2d6ae5).
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn holds_state(&self, resource: crate::object::This, wanted: u32) -> bool {
+        let Some(copy) = crate::resource::made_copy(resource) else {
+            return false;
+        };
+        let wanted = legal_for(copy.flags(), wanted);
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        states
+            .get(&(std::sync::Arc::as_ptr(&copy) as usize))
+            .is_some_and(|&(_, now, _)| now == wanted)
+    }
+
     /// Moves host texture `copy` to `wanted` (a host state) in this list,
     /// as [`HostList::transition`] does a title resource's host copy, and
     /// records the barrier: for textures that are not a title resource's
