@@ -218,6 +218,20 @@ fn bake_exact() -> bool {
 /// Whether a texture found changed with nothing to tell of it is looked at
 /// again in the next frame (`VICTORY_RECHECK_SOON=0`: after four, as
 /// before).
+/// Frames between the looks at an uploaded texture picked by index after the
+/// last of [`RECHECK_FRAMES`] (`VICTORY_RECHECK_SLOW`, off unless set). The
+/// looks ended 576 frames after an upload (40 s at 14 fps), and a texture the
+/// title filled again after that with no descriptor write kept what it held
+/// until the slot was written: flying beside the fighter jets, 200 changes
+/// were caught in four minutes, a fifth of them at the third look (56 frames),
+/// so later ones are likely. A look reads 48 KiB and uploads only a change.
+fn recheck_slow() -> Option<u64> {
+    static EVERY: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("VICTORY_RECHECK_SLOW").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0)
+    })
+}
+
 fn recheck_soon() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_RECHECK_SOON").is_none_or(|v| v != "0"))
@@ -3389,9 +3403,11 @@ impl State {
                 if looked == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::UNCHANGED);
-                    tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
-                        Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
-                        None => Told::Done(None),
+                    tells.tell(index, write, match (RECHECK_FRAMES.get(usize::from(looks) + 1), recheck_slow()) {
+                        (Some(wait), _) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
+                        // Past the last look, looked at again every so often for good (VICTORY_RECHECK_SLOW).
+                        (None, Some(every)) => Told::Recheck(frame + every, (at, len), print, looks, uploaded),
+                        (None, None) => Told::Done(None),
                     });
                     continue;
                 }
