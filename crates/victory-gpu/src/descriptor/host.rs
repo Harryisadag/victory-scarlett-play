@@ -1964,6 +1964,20 @@ pub(crate) const DYNAMIC: u32 = 1 << 18;
 /// sets the most). 2^18 ran out in the title's bigger places (session
 /// play-1125-0127: 27,000 to 35,000 tables a frame, up to 3,285 of them
 /// refused, with 2,639 indirect draws and dispatches).
+/// The dynamic slots of a capped host heap: 393,216, leaving the title
+/// 606,783. With [`DYNAMIC`] (262,144) they ran out as the game streamed new
+/// areas ("no free dynamic descriptor slots" a minute into a 45-minute
+/// session, 2026-11-29; up to 2,686 draws a frame dropped later on): draws
+/// without their table read slots made for others, which showed as black,
+/// flickering and wrong textures and shiny surfaces (a roughness map read
+/// from another texture), worse the longer one played. trustno1-coder
+/// d7c2d8a7f (v2026.11.29.02) measured no draw dropped on the same walk with
+/// these, and no title slot past 475,711 ([`TITLE_SLOT_MOST`] says ours).
+const CAPPED_DYNAMIC: u32 = DYNAMIC + (DYNAMIC >> 1);
+
+/// The highest title slot a draw asked for, said at each new 16,384 past 400,000.
+static TITLE_SLOT_MOST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn dynamic_slots(count: u32, null: u32) -> u32 {
     static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
@@ -1973,7 +1987,12 @@ fn dynamic_slots(count: u32, null: u32) -> u32 {
             .unwrap_or(DYNAMIC << 2)
     });
     if null < PORTABLE_VIEWS {
-        return DYNAMIC;
+        // A capped host heap (NVIDIA: 1,000,000 views): `VICTORY_DYNAMIC_SLOTS`
+        // if given, else [`CAPPED_DYNAMIC`].
+        return std::env::var("VICTORY_DYNAMIC_SLOTS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(CAPPED_DYNAMIC, |n| n.clamp(DYNAMIC >> 1, null / 2));
     }
     null.saturating_sub(count).min(most).max(DYNAMIC)
 }
@@ -2332,6 +2351,12 @@ impl HostHeap {
             }
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
+            // How many since the start, at 1, 2, 4, ... (each is a draw shown with slots made for another).
+            static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let refused = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if refused.is_power_of_two() {
+                tracing::warn!(refused, n, "tables not made for lack of dynamic descriptor slots, since the start");
+            }
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
@@ -4020,6 +4045,12 @@ impl HostHeap {
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+        if index >= 400_000 {
+            let before = TITLE_SLOT_MOST.fetch_max(index, std::sync::atomic::Ordering::Relaxed);
+            if index >> 14 > before >> 14 {
+                tracing::info!(index, count = self.count, "the highest title slot asked for so far (heap room for the title)");
+            }
+        }
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.
