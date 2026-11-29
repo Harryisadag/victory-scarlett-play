@@ -365,6 +365,12 @@ pub fn run(
     // with `VICTORY_RT_NATIVE=1` (bound as before otherwise).
     let interposed = victory_hle::modules::bvh_builder::Interpose { inner: &interposed };
     show(&exe_name, image.bind_imports(&interposed, policy)?);
+    // Keyboard keys in the title's button prompts (trustno1 fea7bb3c0): asked
+    // for with `VICTORY_PROMPTS=keys` (the launcher's mouse-and-keyboard
+    // setting); gamepad pictures as before otherwise.
+    if execute && std::env::var_os("VICTORY_PROMPTS").is_some_and(|mode| mode == "keys") {
+        show_keys_in_prompts(&image, victory_game::identify(&hash));
+    }
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
@@ -422,6 +428,27 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(())
+}
+
+#[cfg(windows)]
+fn show_keys_in_prompts(
+    image: &victory_loader::LoadedImage,
+    build: Option<&victory_game::KnownBuild>,
+) {
+    let Some(build) = build else {
+        println!("prompts        gamepad pictures: keyboard prompts require a known build");
+        return;
+    };
+    if std::env::var_os("VICTORY_MNK_BINDINGS").is_some() {
+        println!("prompts        gamepad pictures: keyboard prompts use the stock Victory bindings");
+        return;
+    }
+    // SAFETY: the original executable's hash matched this build. The mapped
+    // image is bound and no title thread is running yet.
+    match unsafe { victory_game::prompts::hook::install(image, build.key_prompts) } {
+        Ok(()) => println!("prompts        keyboard keys: hook placed"),
+        Err(refused) => println!("prompts        gamepad pictures: {refused}"),
+    }
 }
 
 /// The debugging aids (README): scheduled stack dumps, watched values and
