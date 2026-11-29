@@ -10,8 +10,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-// (The translator's one file is 570 KiB of source.)
-const MAX_FILE_SIZE: usize = 640 * 1024;
+// (The translator's lowering, crates/victory-shader/src/emit/lower.rs, is 714 KiB of source since trustno1's
+// translator of 2026-11-29; trustno1-coder/VIctory-NVIDIA raised its own limit to 1 MiB for the same file.)
+const MAX_FILE_SIZE: usize = 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
