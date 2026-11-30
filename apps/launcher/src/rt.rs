@@ -104,6 +104,10 @@ const FAST: &[(&str, &str)] = &[
     // Helpers of the submitting thread at its priority (mandy df2b3a476 has it on; ICONIC-GDK-NVIDIA sets it): +2.0 %
     // in three 3-minute pairs on a Ryzen 7 3700X (2026-11-29), and +11 % on a six-core i5 in its source.
     ("VICTORY_HELPER_PRIORITY", "1"),
+    // Views of placed textures kept across a thread's recordings (+6.3 % and +5.9 % in two 3-pair tests on a Ryzen 7
+    // 3700X, 2026-11-29; engine 0.2.4).
+    ("VICTORY_LIST_VIEWS_ACROSS", "1"),
+    ("VICTORY_LIST_VIEWS_PLACED", "1"),
     ("VICTORY_SEND_THREAD", "1"),
 ];
 
