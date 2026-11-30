@@ -3510,6 +3510,8 @@ pub(crate) fn install() {
             let waited = began.elapsed();
             let opened = open(&mut g, at, at + 1);
             if opened != 0 {
+                // Renderer port #2's fallback says who wrote a block of the heap.
+                crate::port_descriptors::faulted(at, r.ExceptionAddress as usize);
                 g.opened(block);
                 drop(g);
                 #[cfg(feature = "diagnostics")]
