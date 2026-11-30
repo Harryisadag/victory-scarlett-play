@@ -3691,9 +3691,13 @@ impl HostHeap {
                 }
                 let at = views.next;
                 views.next += 2;
-                let anchor = if across { anchor_of(&view) } else { None };
                 let twin = twinned(&view);
                 let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)))?;
+                // After the view is made: making it makes the host copy a placed
+                // texture's anchor is (asked before, there was none yet, and every
+                // placed view was made again in every recording: 18.7 million in a
+                // 5-minute run, 2026-11-29).
+                let anchor = if across { anchor_of(&view) } else { None };
                 let stride_word = view_stride_word(&view);
                 let listed = Listed {
                     kind: crate::draw::view_kind(&view),
