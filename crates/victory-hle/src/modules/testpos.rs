@@ -8,6 +8,10 @@
 //! player exists) every map marker the title shows, with its sprite, so busy
 //! places can be found by their coordinates.
 //!
+//! `VICTORY_POS_KEY=1`: F8 writes where the player stands to
+//! `%LOCALAPPDATA%ictory	est-spots.txt` (and the log), to name places for
+//! test runs.
+//!
 //! `VICTORY_TEST_TELEPORT=x,y,z`: that long after the player first exists
 //! (`VICTORY_TEST_TELEPORT_AFTER`, seconds, default 45) the player (and the
 //! vehicle they are in) is put there, three times over three seconds while the
@@ -184,7 +188,8 @@ pub fn start(base: usize) {
     let to = target();
     let rt_gate = std::env::var_os("VICTORY_OPT_RT_GATE").is_some_and(|v| v == "1");
     let scanning = std::env::var_os("VICTORY_TEST_TELEPORT_SCAN").is_some();
-    if !log && to.is_none() && !rt_gate && !scanning {
+    let key = std::env::var_os("VICTORY_POS_KEY").is_some_and(|v| v == "1");
+    if !log && to.is_none() && !rt_gate && !scanning && !key {
         return;
     }
     let after = std::env::var("VICTORY_TEST_TELEPORT_AFTER")
@@ -203,6 +208,7 @@ pub fn start(base: usize) {
         });
         let every = std::env::var("VICTORY_TEST_TELEPORT_EVERY").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(40).max(5);
         let mut scanned: Option<u64> = None;
+        let mut key_down = false;
         let mut first: Option<Instant> = None;
         let mut moved = 0u32;
         let mut told_markers = false;
@@ -225,6 +231,25 @@ pub fn start(base: usize) {
             }
             let Some(ped) = player(base) else { continue };
             let Some(now) = position(ped) else { continue };
+            if key {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F8};
+                // SAFETY: a plain query of the key's state.
+                // (Held now, or pressed since the last ask: a tap between two half-second looks.)
+                let down = unsafe { GetAsyncKeyState(i32::from(VK_F8)) } as u16 & 0x8001 != 0;
+                if down && !key_down {
+                    let line = format!("{:.1},{:.1},{:.1}
+", now[0], now[1], now[2]);
+                    tracing::info!(x = now[0], y = now[1], z = now[2], "test spot saved (VICTORY_POS_KEY, F8)");
+                    if let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("victory")) {
+                        let _ = std::fs::create_dir_all(&dir);
+                        use std::io::Write;
+                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("test-spots.txt")) {
+                            let _ = f.write_all(line.as_bytes());
+                        }
+                    }
+                }
+                key_down = down;
+            }
             let since = first.get_or_insert_with(Instant::now).elapsed();
             // `VICTORY_TEST_TELEPORT_HOLD=1`: put back there every half second for the
             // whole run (above the ground: a view over a district with nothing to stand on).
@@ -280,7 +305,7 @@ pub fn start(base: usize) {
                     tracing::info!(sprite, x = p[0], y = p[1], z = p[2], "map marker (VICTORY_POSLOG)");
                 }
             }
-            if !log && !rt_gate && !hold && !scanning && moved >= 3 {
+            if !log && !rt_gate && !hold && !scanning && !key && moved >= 3 {
                 return;
             }
         }
