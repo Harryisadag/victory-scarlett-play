@@ -1520,7 +1520,16 @@ pub(crate) fn frame_begins(origin: u64) {
         reflex::Begin::Adopted(_) => return,
         reflex::Begin::Unpaced(index) => index,
         reflex::Begin::Paced(index) => {
-            reflex_sleep(sl, sleep, index, AT_ORIGIN);
+            // `VICTORY_REFLEX_ORIGIN_SLEEP=0`: a frame that took no simulation begins as an
+            // unpaced one does, with no sleep here (sleeps at a reading stay, and the markers).
+            // The sleep at this wait was 70-82 % of the presenting thread's frame in Kemerd's
+            // runs, while our threads still prepare the frame's submissions after the title's
+            // part: the frames overlap by less than they could. Pacing only, never what is drawn.
+            // (Kemerd/VIctory-NVIDIA-RT test 14, GPL.)
+            static SLEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *SLEEP.get_or_init(|| std::env::var_os("VICTORY_REFLEX_ORIGIN_SLEEP").is_none_or(|v| v != "0")) {
+                reflex_sleep(sl, sleep, index, AT_ORIGIN);
+            }
             index
         }
     };
