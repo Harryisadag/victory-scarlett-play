@@ -183,7 +183,8 @@ pub fn start(base: usize) {
     let log = std::env::var_os("VICTORY_POSLOG").is_some_and(|v| v == "1");
     let to = target();
     let rt_gate = std::env::var_os("VICTORY_OPT_RT_GATE").is_some_and(|v| v == "1");
-    if !log && to.is_none() && !rt_gate {
+    let scanning = std::env::var_os("VICTORY_TEST_TELEPORT_SCAN").is_some();
+    if !log && to.is_none() && !rt_gate && !scanning {
         return;
     }
     let after = std::env::var("VICTORY_TEST_TELEPORT_AFTER")
@@ -191,6 +192,17 @@ pub fn start(base: usize) {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(45);
     let _ = std::thread::Builder::new().name("victory-testpos".into()).spawn(move || {
+        let hold = std::env::var_os("VICTORY_TEST_TELEPORT_HOLD").is_some_and(|v| v == "1");
+        let scan: Option<Vec<(f32, f32)>> = std::env::var("VICTORY_TEST_TELEPORT_SCAN").ok().map(|v| {
+            v.split(';')
+                .filter_map(|p| {
+                    let n: Vec<f32> = p.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                    (n.len() == 2).then(|| (n[0], n[1]))
+                })
+                .collect()
+        });
+        let every = std::env::var("VICTORY_TEST_TELEPORT_EVERY").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(40).max(5);
+        let mut scanned: Option<u64> = None;
         let mut first: Option<Instant> = None;
         let mut moved = 0u32;
         let mut told_markers = false;
@@ -213,7 +225,38 @@ pub fn start(base: usize) {
             let Some(ped) = player(base) else { continue };
             let Some(now) = position(ped) else { continue };
             let since = first.get_or_insert_with(Instant::now).elapsed();
+            // `VICTORY_TEST_TELEPORT_HOLD=1`: put back there every half second for the
+            // whole run (above the ground: a view over a district with nothing to stand on).
+            // `VICTORY_TEST_TELEPORT_SCAN=x,y;x,y;...` (with a z of its own in the teleport):
+            // the next point every `VICTORY_TEST_TELEPORT_EVERY` seconds (default 40).
+            let scan_to = scan.as_ref().and_then(|points| {
+                let at = since.as_secs().checked_sub(after)? / every;
+                points.get(at as usize).map(|&(x, y)| ([x, y, to.map_or(300.0, |t| t[2])], at))
+            });
+            if let Some((point, at)) = scan_to {
+                if scanned != Some(at) {
+                    scanned = Some(at);
+                    tracing::info!(x = point[0], y = point[1], z = point[2], at, "test scan point (VICTORY_TEST_TELEPORT_SCAN)");
+                }
+                if let Some(car) = vehicle(base) {
+                    put(car, point);
+                }
+                put(ped, point);
+                continue;
+            }
             if let Some(to) = to
+                && hold
+                && since >= Duration::from_secs(after)
+            {
+                if let Some(car) = vehicle(base) {
+                    put(car, to);
+                }
+                put(ped, to);
+                if moved == 0 {
+                    moved = 1;
+                    tracing::info!(x = to[0], y = to[1], z = to[2], "test teleport held (VICTORY_TEST_TELEPORT_HOLD)");
+                }
+            } else if let Some(to) = to
                 && moved < 3
                 && since >= Duration::from_secs(after + u64::from(moved))
             {
@@ -234,7 +277,7 @@ pub fn start(base: usize) {
                     tracing::info!(sprite, x = p[0], y = p[1], z = p[2], "map marker (VICTORY_POSLOG)");
                 }
             }
-            if !log && !rt_gate && moved >= 3 {
+            if !log && !rt_gate && !hold && !scanning && moved >= 3 {
                 return;
             }
         }
