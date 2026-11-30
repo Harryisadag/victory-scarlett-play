@@ -189,7 +189,10 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             .checked_mul(u64::from(format.Depth))?;
         total = total.max(footprint.Offset.checked_add(pitched)?);
     }
-    let buffer = host.read_back_buffer(total)?;
+    let buffer = match back_pool() {
+        true => pooled(total).or_else(|| host.read_back_buffer(total.next_multiple_of(POOL_GRAIN)))?,
+        false => host.read_back_buffer(total)?,
+    };
     for (i, footprint) in footprints.iter().enumerate() {
         let to = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -207,6 +210,51 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
     Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+}
+
+/// `VICTORY_BACK_POOL=1`: read-back buffers are kept when their list lets go of
+/// them (at its reset, after it has run) and given to the next read-back of the
+/// same rounded size, instead of a buffer made and freed every time: making them
+/// on the recording threads was 2.2 % of those threads' time in the kernel
+/// (`read_back_buffer` <- `record`, profile 2026-11-29). Off unless set.
+fn back_pool() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BACK_POOL").is_some_and(|v| v == "1"))
+}
+
+/// Sizes are rounded to this in the pool.
+const POOL_GRAIN: u64 = 64 << 10;
+/// The most bytes the pool keeps.
+const POOL_MOST: u64 = 256 << 20;
+
+/// Kept read-back buffers by size, and their bytes.
+static POOL: Mutex<(std::collections::BTreeMap<u64, Vec<ID3D12Resource>>, u64)> =
+    Mutex::new((std::collections::BTreeMap::new(), 0));
+
+fn pooled(size: u64) -> Option<ID3D12Resource> {
+    let size = size.next_multiple_of(POOL_GRAIN);
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let buffer = pool.0.get_mut(&size)?.pop()?;
+    pool.1 -= size;
+    Some(buffer)
+}
+
+impl Drop for Back {
+    fn drop(&mut self) {
+        if !back_pool() {
+            return;
+        }
+        // SAFETY: a live buffer of ours.
+        let size = unsafe { self.buffer.GetDesc() }.Width;
+        if size % POOL_GRAIN != 0 {
+            return;
+        }
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.1 + size <= POOL_MOST {
+            pool.1 += size;
+            pool.0.entry(size).or_default().push(self.buffer.clone());
+        }
+    }
 }
 
 /// Once the list has run, tile its texels back into the same title allocation.
