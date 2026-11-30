@@ -1091,6 +1091,15 @@ pub(crate) fn nothing_new_in(
 /// Like [`writes`], but invokes `visit(page, asking)` in-place under the
 /// journal's read lock so callers can skip unchanged pages without allocating
 /// an intermediate `Vec`.
+/// Whether a write newer than `since` is in `[start, end)`, asked as [`writes`]
+/// asks, without the page records collected (texture refreshes: trustno1-coder
+/// PR #2795 by ghptc, on our journal read).
+pub(crate) fn writes_since(start: usize, end: usize, guarded: bool, since: u64) -> Option<(u64, bool)> {
+    let mut changed = false;
+    let now = writes_each(start, end, guarded, |_, write| changed |= write > since)?;
+    Some((now, changed))
+}
+
 fn writes_each(start: usize, end: usize, guarded: bool, mut visit: impl FnMut(usize, u64)) -> Option<u64> {
     // (Ours through `writes_into`, with a scratch of the thread's own: the
     // journal's read differs from the source's.)
