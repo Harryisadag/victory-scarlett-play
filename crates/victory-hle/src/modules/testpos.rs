@@ -104,7 +104,45 @@ fn put(ent: usize, pos: [f32; 3]) {
 fn markers(base: usize) -> Vec<(i32, [f32; 3])> {
     let mut out = Vec::new();
     let Some(mgr) = peek::<usize>(base + BLIP_MGR).filter(|&p| p > 0x10000) else { return out };
-    let count = peek::<i32>(mgr + 0x28c).unwrap_or(0).clamp(0, 512) as usize;
+    let raw = peek::<i32>(mgr + 0x28c).unwrap_or(-1);
+    let count = raw.clamp(0, 512) as usize;
+    let mut why = [0u32; 4];
+    tracing::info!(mgr, raw, "map markers: manager (VICTORY_POSLOG)");
+    // (Also every slot of the table itself, should the list count be stale.)
+    for slot in 0..2000usize {
+        let blip = peek::<usize>(mgr + 0x10 + slot * 0x10).unwrap_or(0);
+        if blip < 0x10000 {
+            continue;
+        }
+        let vtable = peek::<usize>(blip).unwrap_or(0);
+        let get = peek::<usize>(vtable + 0x240).unwrap_or(0);
+        if get < base || get >= base + IMAGE_SIZE as usize {
+            if why[0] < 4 {
+                let words: Vec<usize> = (0..6).map(|k| peek::<usize>(blip + k * 8).unwrap_or(0)).collect();
+                let pair = peek::<[usize; 2]>(mgr + 0x10 + slot * 0x10).unwrap_or([0; 2]);
+                tracing::info!(slot, blip, vtable, get, base, ?words, ?pair, "map markers: a slot not taken (VICTORY_POSLOG)");
+            }
+            why[0] += 1;
+            continue;
+        }
+        let mut p = [0.0f32; 4];
+        // SAFETY: as below.
+        unsafe {
+            let f: extern "C" fn(usize, *mut [f32; 4]) = std::mem::transmute(get);
+            f(blip, &mut p);
+        }
+        if p[0] == 0.0 && p[1] == 0.0 {
+            why[1] += 1;
+            continue;
+        }
+        why[2] += 1;
+        let sprite = peek::<i32>(blip + 0x10c).unwrap_or(0);
+        out.push((sprite, [p[0], p[1], p[2]]));
+    }
+    tracing::info!(not_title_code = why[0], at_zero = why[1], found = why[2], "map markers: table walked (VICTORY_POSLOG)");
+    if !out.is_empty() {
+        return out;
+    }
     for i in 0..count {
         let slot = peek::<u16>(mgr + 0x24c + i * 2).unwrap_or(u16::MAX) as usize;
         if slot >= 2000 {
@@ -190,7 +228,7 @@ pub fn start(base: usize) {
                 last_log = Instant::now();
                 tracing::info!(x = now[0], y = now[1], z = now[2], "player position (VICTORY_POSLOG)");
             }
-            if log && !told_markers && since >= Duration::from_secs(60) {
+            if log && !told_markers && since >= Duration::from_secs(40) {
                 told_markers = true;
                 for (sprite, p) in markers(base) {
                     tracing::info!(sprite, x = p[0], y = p[1], z = p[2], "map marker (VICTORY_POSLOG)");
