@@ -72,7 +72,19 @@ static TRACKING: AtomicBool = AtomicBool::new(false);
 fn track(owner: usize, at: usize, end: usize) -> Arc<Ticket> {
     let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true) });
     let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
-    tickets.retain(|weak| weak.strong_count() != 0);
+    // `VICTORY_TICKETS_LAZY=1`: the tickets let go of are swept out only when the
+    // list has doubled since the last sweep, not at every new one: every list's
+    // first write of a texture went through all of them under this one lock,
+    // 5.8 % of the recording threads' time waiting on it (profile, 2026-11-29).
+    // (A ticket let go of is skipped by `invalidate` anyway.)
+    static LAZY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static SWEPT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if !*LAZY.get_or_init(|| std::env::var_os("VICTORY_TICKETS_LAZY").is_some_and(|v| v == "1")) {
+        tickets.retain(|weak| weak.strong_count() != 0);
+    } else if tickets.len() >= (2 * SWEPT.load(Ordering::Relaxed)).max(256) {
+        tickets.retain(|weak| weak.strong_count() != 0);
+        SWEPT.store(tickets.len(), Ordering::Relaxed);
+    }
     tickets.push(Arc::downgrade(&ticket));
     TRACKING.store(true, Ordering::Relaxed);
     ticket
