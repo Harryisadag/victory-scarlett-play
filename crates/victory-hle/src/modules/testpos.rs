@@ -206,6 +206,7 @@ pub fn start(base: usize) {
         let mut first: Option<Instant> = None;
         let mut moved = 0u32;
         let mut told_markers = false;
+        let markers_too = std::env::var_os("VICTORY_POSLOG_MARKERS").is_some_and(|v| v == "1");
         let mut last_log = Instant::now() - Duration::from_secs(60);
         loop {
             std::thread::sleep(Duration::from_millis(500));
@@ -271,7 +272,9 @@ pub fn start(base: usize) {
                 last_log = Instant::now();
                 tracing::info!(x = now[0], y = now[1], z = now[2], "player position (VICTORY_POSLOG)");
             }
-            if log && !told_markers && since >= Duration::from_secs(40) {
+            // (Map markers only with `VICTORY_POSLOG_MARKERS=1`: calling a marker's own
+            // position call crashed the title at times, 2026-11-29.)
+            if log && markers_too && !told_markers && since >= Duration::from_secs(40) {
                 told_markers = true;
                 for (sprite, p) in markers(base) {
                     tracing::info!(sprite, x = p[0], y = p[1], z = p[2], "map marker (VICTORY_POSLOG)");
