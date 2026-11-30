@@ -160,3 +160,32 @@ pub use watch::{
     title_memory_reading, title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping,
     title_memory_written, use_lazy_views, use_soft_views, writing as kernel_will_write,
 };
+
+/// Controller access to the in-process settings menu (trustno1's; off here: our F1 menu takes keys only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPadMode {
+    Off,
+    MenuOnly,
+    StickShortcut,
+}
+
+/// [`SettingsPadMode`]: always off in this tree.
+pub fn settings_pad_mode() -> SettingsPadMode {
+    SettingsPadMode::Off
+}
+
+/// Whether F1 is open, and whether a controller toggle is queued (none here).
+pub fn settings_pad_capture() -> (bool, bool) {
+    (SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed), false)
+}
+
+/// A controller action for the F1 menu (none are taken here).
+pub fn settings_pad_key(_key: Option<u16>) {}
+
+/// Counts the times the mouse and keyboard bindings file was written (the input module reads it again).
+pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// When the world was first reached (trustno1's `VICTORY_KEYS_FROM=world`; not kept here).
+pub fn world_since() -> Option<std::time::Instant> {
+    None
+}

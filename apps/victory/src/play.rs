@@ -135,6 +135,7 @@ const KEPT: &[&str] = &[
     "VICTORY_STREAMLINE_DIR",
     "VICTORY_FIDELITYFX_DIR",
     "VICTORY_LOG",
+    "VICTORY_PROMPTS",
 ];
 
 const FG_TYPES: [&str; 3] = ["auto", "dlss", "fsr"];
@@ -864,6 +865,9 @@ pub(crate) struct Ready {
 /// Finds the title, puts the settings into the environment and names the
 /// log file (`VICTORY_LOG_FILE`). Called first thing, before any thread of
 /// ours is started and before logging is set up.
+/// The default mouse and keyboard bindings (`bindings.ini`, trustno1).
+const MNK_BINDINGS: &str = include_str!("../../../bindings.ini");
+
 pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let program = std::env::current_exe().context("this program's own path")?;
     let here = program.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -924,6 +928,19 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         && let Some(dll) = mfg_dll()
     {
         s.insert("VICTORY_MFG_UNLOCKER_DLL".to_owned(), dll.to_string_lossy().into_owned());
+    }
+    // Mouse and keyboard (VICTORY_MNK=1; trustno1-coder/VIctory-NVIDIA after ItsMK1/VIctory-MnK-patches,
+    // GPL-3.0): the bindings in `bindings.ini` here, written with the defaults the first time; a
+    // VICTORY_MNK_BINDINGS already set (--set) names another file.
+    if s.get("VICTORY_MNK").is_some_and(|v| v == "1") && !s.contains_key("VICTORY_MNK_BINDINGS") {
+        let file = home.join("bindings.ini");
+        if !file.is_file() {
+            let _ = std::fs::write(&file, MNK_BINDINGS);
+        }
+        if file.is_file() {
+            println!("mouse/keyboard on: keys and sensitivity in {}", file.display());
+            s.insert("VICTORY_MNK_BINDINGS".to_owned(), file.to_string_lossy().into_owned());
+        }
     }
     // The first start of this victory.exe (no mark for its bytes yet): the game plays a little
     // and starts again by itself (crates\victory-gpu\src\host\menu.rs, `warmup`), since a new
