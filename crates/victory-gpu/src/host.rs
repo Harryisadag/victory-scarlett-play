@@ -6147,8 +6147,29 @@ impl Host {
             LINE_MOVED.notify_one();
         }
         drop(submitted);
-        let _landing = crate::timeline::span("landed lists reset and given back");
-        land();
+        // Let `victory-late-wait` reset and recycle landed lists off the
+        // critical submitting path (`VICTORY_ASYNC_LAND=1`; off by default here until measured; GamingCommunityCC/VIctory-TUFF 3c9b9fb40).
+        static ASYNC_LAND: OnceLock<bool> = OnceLock::new();
+        let async_land = *ASYNC_LAND.get_or_init(|| {
+            std::env::var_os("VICTORY_ASYNC_LAND").is_some_and(|v| v == "1")
+        });
+        let backlog = if async_land {
+            let mut l = line();
+            if l.landed.len() > bury_lag() as usize && l.landed.len() < 128 {
+                l.poke = true;
+                drop(l);
+                LINE_MOVED.notify_one();
+                false
+            } else {
+                l.landed.len() >= 128
+            }
+        } else {
+            true
+        };
+        if backlog {
+            let _landing = crate::timeline::span("landed lists reset and given back");
+            land();
+        }
         AFTER_SEND.fetch_add(after.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
@@ -9806,7 +9827,13 @@ impl Batch {
         // many: then beside the others.
         const FEW: usize = 256;
         let mut spans = spans;
-        let mut many = spans.len() > FEW;
+        // `VICTORY_FILTER_REFRESH_FIRST=1`: those known to copy nothing are said so here
+        // however many they are, so the workers are not woken for them
+        // (GamingCommunityCC/VIctory-TUFF 93efc24e9; off by default here until measured).
+        static FILTER_FIRST: OnceLock<bool> = OnceLock::new();
+        let filter_first =
+            *FILTER_FIRST.get_or_init(|| std::env::var_os("VICTORY_FILTER_REFRESH_FIRST").is_some_and(|v| v == "1"));
+        let mut many = spans.len() > FEW && !filter_first;
         if copy_fast() {
             // All of them said so first, the journal read once to a group of
             // them ([`filter_unchanged`]): none is looked at twice.
