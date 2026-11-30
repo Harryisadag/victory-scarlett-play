@@ -107,7 +107,7 @@ impl Job {
                 host.queue.ExecuteCommandLists(&self.lists[from..to]);
                 from = to;
             }
-            host.queue.Signal(&host.fence, self.fence)
+            host.queue.Signal(&host.fence, self.fence).inspect(|()| super::signaled(self.fence))
         };
         self.signalled = true;
         awake::sent(&host.device);
@@ -234,7 +234,9 @@ fn worker() {
         let panicked = outcome.is_err();
         if panicked && !job.signalled {
             // SAFETY: our queue and fence; the value was reserved for this job.
-            let _ = unsafe { host.queue.Signal(&host.fence, job.fence) };
+            if unsafe { host.queue.Signal(&host.fence, job.fence) }.is_ok() {
+                super::signaled(job.fence);
+            }
         }
         // book the job as done and wake waiters before anything that can end the run
         STATS[0].fetch_add(1, Ordering::Relaxed);

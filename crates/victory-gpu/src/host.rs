@@ -1246,6 +1246,35 @@ fn create() -> anyhow::Result<Host> {
     }
 }
 
+
+/// The highest value the host's main fence was signalled with ([`signaled`]),
+/// read where the submission lock must not be taken (a write fault of
+/// `crate::gpu_owned` on the submitting thread).
+static SUBMITTED_FENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The host's main fence was signalled with `value`.
+pub(crate) fn signaled(value: u64) {
+    SUBMITTED_FENCE.fetch_max(value, Ordering::Release);
+}
+
+/// A copy queue of its own for reads of the card's buffers back on demand
+/// (`crate::gpu_owned`; Whiplash NVIDIA, GPL).
+struct FastCopy {
+    queue: ID3D12CommandQueue,
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    fence: ID3D12Fence,
+    event: HANDLE,
+    seq: u64,
+    readback: Option<(ID3D12Resource, *mut u8, u64)>,
+}
+
+// SAFETY: accessed exclusively under `FAST_COPY`'s mutex; COM handles and
+// mapped readback pointer are owned by `FastCopy`.
+unsafe impl Send for FastCopy {}
+
+static FAST_COPY: OnceLock<Mutex<Option<FastCopy>>> = OnceLock::new();
+
 impl Host {
     /// The driver's version, as the system counts it (0: not known).
     pub(crate) fn driver(&self) -> i64 {
@@ -4535,6 +4564,7 @@ fn late_line(frames: f64) {
         );
     }
     card_steps::log(frames);
+    crate::gpu_owned::report(frames);
     crate::port::log(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -5142,6 +5172,28 @@ impl Host {
         // The ranges this submission's shaders may write, per copy.
         let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
         let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
+        // GPU-resident pieces (`crate::gpu_owned`) are the card's own: no
+        // hashes, no compare, nothing fetched back for them.
+        let declared: Vec<Declared> = if crate::gpu_owned::any_owned() {
+            declared
+                .into_iter()
+                .filter_map(|(shadow, ranges)| {
+                    if !shadow.has_owned() {
+                        return Some((shadow, ranges));
+                    }
+                    let before: usize = ranges.iter().map(|&(a, b)| b - a).sum();
+                    let kept: Vec<(usize, usize)> =
+                        ranges.iter().flat_map(|&(a, b)| crate::gpu_owned::unowned_subranges(a, b)).collect();
+                    let after: usize = kept.iter().map(|&(a, b)| b - a).sum();
+                    if before > after {
+                        crate::gpu_owned::note_skipped_compare(((before - after) / crate::watch::PAGE) as u64);
+                    }
+                    (!kept.is_empty()).then_some((shadow, kept))
+                })
+                .collect()
+        } else {
+            declared
+        };
         // (Of a copy with a declared range here, that says it.)
         let looked: Vec<&crate::picked::Range> =
             picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).collect();
@@ -5972,6 +6024,7 @@ impl Host {
                     self.card_sent();
                     *submitted += 1;
                     self.queue.Signal(&self.fence, *submitted)?;
+                    signaled(*submitted);
                     self.fence.SetEventOnCompletion(*submitted, self.event)?;
                     let was_working = working(false);
                     WaitForSingleObject(self.event, INFINITE);
@@ -6512,6 +6565,9 @@ impl Host {
         // move them.
         let probe = two_queues::on().then(|| two_queues::probe(runs));
         stage.next("submit: the sweep");
+        // A GPU-resident buffer its fault breaker gave up on: given back
+        // whole, in one read, before this submission refreshes it.
+        crate::gpu_owned::drain_retired_buffers();
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the
@@ -6744,7 +6800,25 @@ impl Host {
             for list in runs {
                 texture_back_ranges.extend(list.deferred().texture_backs.iter().map(crate::texback::Back::range));
             }
-            let writes = runs.iter().flat_map(|l| l.deferred().writes.clone()).collect();
+            let writes: Vec<_> = runs.iter().flat_map(|l| l.deferred().writes.clone()).collect();
+            // GPU-written pieces become the card's own (`crate::gpu_owned`), once
+            // the submission is on the queue: not those still in the air (the
+            // relay lands them) nor those bottom-of-pipe writes go to.
+            if crate::gpu_owned::enabled() {
+                for &(at, _, bytes) in &writes {
+                    crate::gpu_owned::pin_class4_range(at, bytes, "submit_bop_write");
+                }
+                for (shadow, ranges) in &back {
+                    if !shadow.carded() || shadow.is_window() {
+                        continue;
+                    }
+                    for &(from, to) in ranges {
+                        if !touches(&air, from, to) {
+                            crate::gpu_owned::promote_declared(shadow, from, to);
+                        }
+                    }
+                }
+            }
             SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
@@ -6785,6 +6859,7 @@ impl Host {
                 let waited = self
                     .queue
                     .Signal(&self.fence, *submitted)
+                    .inspect(|()| signaled(*submitted))
                     .and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event));
                 #[cfg(feature = "diagnostics")]
                 crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
@@ -10078,6 +10153,12 @@ impl Batch {
 /// cost about 2 ms per copy in the title's big pools (it walks the page
 /// tables to the region's end), which made copies run at 100-200 MB/s.
 pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
+    if len != 0 && crate::gpu_owned::any_owned() {
+        crate::gpu_owned::demote_range(src as usize, len, "copy_mapped_src");
+        if title_dst {
+            crate::gpu_owned::demote_range(dst as usize, len, "copy_mapped_dst");
+        }
+    }
     #[cfg(feature = "diagnostics")]
     match crate::copystat::mode() {
         1 => {
@@ -10211,6 +10292,9 @@ fn read_pieces(src: *const u8, dst: *mut u8, len: usize) {
 /// destination of a title's copy), which can go between the question whether
 /// it is there and this.
 fn zero(to: *mut u8, n: usize) {
+    if crate::gpu_owned::any_owned() {
+        crate::gpu_owned::demote_range(to as usize, n, "zero");
+    }
     static ZEROS: [u8; 4096] = [0; 4096];
     if n <= ZEROS.len() && crate::safecopy::on() {
         // SAFETY: a destination that is not there fails the copy.
@@ -10226,6 +10310,9 @@ fn zero(to: *mut u8, n: usize) {
 /// Reads title memory at `src` into `dst`; false if a page of it is not
 /// readable.
 pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
+    if crate::gpu_owned::any_owned() {
+        crate::gpu_owned::demote_range(src as usize, dst.len(), "read_into");
+    }
     read(src, dst.as_mut_ptr(), dst.len())
 }
 
@@ -10236,6 +10323,9 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
 /// and by pieces where that fails; memory it has no record of by pieces.
 pub(crate) fn read_there(src: *const u8, dst: &mut [u8]) -> usize {
     let (start, len) = (src as usize, dst.len());
+    if len != 0 && crate::gpu_owned::any_owned() {
+        crate::gpu_owned::demote_range(start, len, "read_there");
+    }
     let mut got = 0;
     let mut runs = crate::inplace::shown_runs(start, len);
     if runs.is_empty() {
@@ -10353,6 +10443,9 @@ fn direct_writes() -> bool {
 /// Copies host memory into title memory after a submission (what shaders
 /// wrote), leaving pages that are not mapped alone.
 pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) {
+    if crate::gpu_owned::any_owned() {
+        crate::gpu_owned::demote_range(dst as usize, len, "write_mapped");
+    }
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     crate::watch::materialize(dst as usize, len);
@@ -13336,5 +13429,161 @@ mod retired_queue_tests {
         assert_eq!(first, ["a5", "c3"]);
         drop(retired_take(&queues, 7));
         assert_eq!(gone.lock().unwrap().len(), 5);
+    }
+}
+
+impl Host {
+    fn fast_copy_mutex(&self) -> &Mutex<Option<FastCopy>> {
+        FAST_COPY.get_or_init(|| {
+            let made = (|| -> windows::core::Result<FastCopy> {
+                let desc = D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_COPY,
+                    Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
+                    Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
+                    NodeMask: 0,
+                };
+                // SAFETY: plain D3D12 object creation on a live device.
+                unsafe {
+                    let queue: ID3D12CommandQueue = self.device.CreateCommandQueue(&desc)?;
+                    let allocator: ID3D12CommandAllocator =
+                        self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
+                    let list: ID3D12GraphicsCommandList =
+                        self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)?;
+                    list.Close()?;
+                    let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+                    let event = CreateEventW(None, false, false, None)?;
+                    name(&queue, || "victory: fast copy readback queue".into());
+                    Ok(FastCopy { queue, allocator, list, fence, event, seq: 0, readback: None })
+                }
+            })();
+            match made {
+                Ok(fc) => Mutex::new(Some(fc)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not create fast copy readback queue");
+                    Mutex::new(None)
+                }
+            }
+        })
+    }
+
+    /// Reads `[offset, offset + dst.len())` from a GPU `buffer` synchronously on
+    /// the independent `COPY` queue after waiting on the latest submitted direct
+    /// fence. Never acquires `Host::submitted`, preventing VEH deadlocks.
+    pub(crate) fn readback_buffer_now(&self, buffer: &ID3D12Resource, offset: u64, dst: &mut [u8]) -> bool {
+        if dst.is_empty() {
+            return true;
+        }
+        let wait_fence = SUBMITTED_FENCE.load(Ordering::Acquire);
+        let mut guard = self.fast_copy_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(fc) = guard.as_mut() else {
+            return false;
+        };
+        let need = (dst.len() as u64).next_multiple_of(64 << 10).max(256 << 10);
+        if fc.readback.as_ref().is_none_or(|b| b.2 < need) {
+            fc.readback = self.readback_buffer(need).map(|(b, p)| (b, p, need));
+        }
+        let Some((ref rb, rb_ptr, _)) = fc.readback else {
+            return false;
+        };
+        // SAFETY: serialized under `FAST_COPY`; buffers are live and sized >= `dst.len()`.
+        let ok = unsafe {
+            (|| -> windows::core::Result<()> {
+                if wait_fence > 0 && self.fence.GetCompletedValue() < wait_fence {
+                    fc.queue.Wait(&self.fence, wait_fence)?;
+                }
+                fc.allocator.Reset()?;
+                fc.list.Reset(&fc.allocator, None)?;
+                fc.list.CopyBufferRegion(rb, 0, buffer, offset, dst.len() as u64);
+                fc.list.Close()?;
+                fc.queue.ExecuteCommandLists(&[Some(fc.list.cast()?)]);
+                fc.seq += 1;
+                fc.queue.Signal(&fc.fence, fc.seq)?;
+                if fc.fence.GetCompletedValue() < fc.seq {
+                    fc.fence.SetEventOnCompletion(fc.seq, fc.event)?;
+                    WaitForSingleObject(fc.event, INFINITE);
+                }
+                std::ptr::copy_nonoverlapping(rb_ptr, dst.as_mut_ptr(), dst.len());
+                Ok(())
+            })()
+        };
+        if let Err(e) = ok {
+            tracing::warn!(error = %e, offset, len = dst.len(), "fast copy readback failed");
+            return false;
+        }
+        true
+    }
+
+    /// Reads multiple `piece_len`-byte slices at `offsets` from a GPU `buffer`
+    /// in chunked single-fence `FastCopy` batches (used by Class 2 buffer
+    /// circuit-breaker demotion so retiring an entire mixed arena takes one GPU
+    /// wait instead of hundreds of per-block VEH drains).
+    pub(crate) fn readback_buffer_batch_now(
+        &self,
+        buffer: &ID3D12Resource,
+        offsets: &[u64],
+        piece_len: usize,
+    ) -> Option<Vec<u8>> {
+        if offsets.is_empty() || piece_len == 0 {
+            return Some(Vec::new());
+        }
+        const MAX_CHUNK_BYTES: usize = 8 << 20;
+        let per_chunk = (MAX_CHUNK_BYTES / piece_len).max(1);
+        let wait_fence = SUBMITTED_FENCE.load(Ordering::Acquire);
+        let mut out = vec![0u8; offsets.len().checked_mul(piece_len)?];
+        let mut guard = self.fast_copy_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let fc = guard.as_mut()?;
+        for (chunk_idx, chunk) in offsets.chunks(per_chunk).enumerate() {
+            let chunk_bytes = chunk.len() * piece_len;
+            let need = (chunk_bytes as u64).next_multiple_of(64 << 10).max(256 << 10);
+            if fc.readback.as_ref().is_none_or(|b| b.2 < need) {
+                fc.readback = self.readback_buffer(need).map(|(b, p)| (b, p, need));
+            }
+            let (ref rb, rb_ptr, _) = *fc.readback.as_ref()?;
+            // SAFETY: serialized under `FAST_COPY`; `rb` is sized >= `chunk_bytes`.
+            let ok = unsafe {
+                (|| -> windows::core::Result<()> {
+                    if chunk_idx == 0 && wait_fence > 0 && self.fence.GetCompletedValue() < wait_fence {
+                        fc.queue.Wait(&self.fence, wait_fence)?;
+                    }
+                    fc.allocator.Reset()?;
+                    fc.list.Reset(&fc.allocator, None)?;
+                    for (i, &off) in chunk.iter().enumerate() {
+                        fc.list.CopyBufferRegion(
+                            rb,
+                            (i * piece_len) as u64,
+                            buffer,
+                            off,
+                            piece_len as u64,
+                        );
+                    }
+                    fc.list.Close()?;
+                    fc.queue.ExecuteCommandLists(&[Some(fc.list.cast()?)]);
+                    fc.seq += 1;
+                    fc.queue.Signal(&fc.fence, fc.seq)?;
+                    if fc.fence.GetCompletedValue() < fc.seq {
+                        fc.fence.SetEventOnCompletion(fc.seq, fc.event)?;
+                        WaitForSingleObject(fc.event, INFINITE);
+                    }
+                    let dst_off = chunk_idx * per_chunk * piece_len;
+                    std::ptr::copy_nonoverlapping(rb_ptr, out.as_mut_ptr().add(dst_off), chunk_bytes);
+                    Ok(())
+                })()
+            };
+            if let Err(e) = ok {
+                tracing::warn!(error = %e, pieces = chunk.len(), "fast copy batch readback failed");
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+
+    /// A read-back buffer of `size` bytes, mapped for good.
+    fn readback_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        let buffer = self.read_back_buffer(size)?;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: a read-back buffer of ours, kept mapped while it lives.
+        unsafe { buffer.Map(0, None, Some(&mut data)).ok()? };
+        (!data.is_null()).then_some((buffer, data.cast()))
     }
 }

@@ -876,6 +876,71 @@ pub(crate) fn wrote(at: usize, len: usize) {
     }
 }
 
+/// Our writes into title memory `spans` (address, bytes) told to the journal
+/// whether or not an asking stands: a copy that took those pages before is
+/// refreshed after them (`crate::gpu_owned`'s pulls back from the card; after
+/// Whiplash NVIDIA's `told`, on our journal).
+pub(crate) fn told(spans: &[(usize, usize)]) {
+    if spans.is_empty() {
+        return;
+    }
+    let others: Vec<(usize, Vec<usize>)> = spans.iter().flat_map(|&(at, len)| elsewhere(at, len)).collect();
+    let mut j = journal_mut();
+    let now = next_asking();
+    if j.kept {
+        j.ahead_asked = now;
+    }
+    for &(at, len) in spans {
+        for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
+            j.note(page, WHOLE, now);
+        }
+    }
+    for (_, more) in others {
+        for other in more {
+            j.note(other / PAGE, WHOLE, now);
+        }
+    }
+}
+
+/// Guard bookkeeping on `block` let go before `crate::gpu_owned` makes it
+/// no-access, so the two never fight over the block's protection.
+pub(crate) fn release_guard_block(block: usize) {
+    let mut g = guards();
+    g.protected.remove(block);
+    g.clean.remove(block);
+    g.unalias(block);
+    PUBLISHED.clear(block);
+    PROTECTED.clear(block);
+}
+
+/// Whether `block` is published as a clean read-only guarded block.
+pub(crate) fn is_published_block(block: usize) -> bool {
+    PUBLISHED.any(block, block + 1)
+}
+
+/// Whether `block` (`va / PAGE`) has a CPU write newer than `since`, asked of
+/// the kernel now (what it reports is noted in the journal): `Some(true)` or
+/// `Some(false)` on write-watched memory, `None` where the kernel does not
+/// watch it.
+pub(crate) fn block_written_since(block: usize, since: u64) -> Option<bool> {
+    let _range = Asking::hold(block, block + 1);
+    let Some(pages) = kernel_written(block, block + 1) else {
+        // Not watched by the kernel: only a write the journal knows says so.
+        let j = journal();
+        return j.written.range(block..block + 1).any(|(_, &w)| w > since).then_some(true);
+    };
+    if !pages.is_empty() {
+        let mut j = journal_mut();
+        let now = next_asking();
+        for &(page, parts) in &pages {
+            j.note(page, parts, now);
+        }
+        return Some(true);
+    }
+    let j = journal();
+    Some(j.written.range(block..block + 1).any(|(_, &w)| w > since))
+}
+
 /// The pages a write of ours at `[at, at + len)` leaves other than any host
 /// copy took them, as (from, to) title addresses on page lines, unjoined: the
 /// range widened to whole pages, then one page for each address
@@ -2418,7 +2483,11 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
             if cover(&mut g, block, block + 1) {
                 g.clean.insert(block);
             }
-        } else if !g.foreign.contains(&block) && !g.left_alone(block) && !g.rests(block, rest) {
+        } else if !g.foreign.contains(&block)
+            && !g.left_alone(block)
+            && !g.rests(block, rest)
+            && !crate::gpu_owned::is_owned_block(block)
+        {
             run = Some((run.map_or(block, |r| r.0), block + 1));
         } else if let Some((from, to)) = run.take() {
             protect(&mut g, from, to);
@@ -2567,7 +2636,7 @@ fn protect_alias(g: &mut Guards, block: usize) -> bool {
         SOFT_GUARDS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return true;
     }
-    if g.rests(block, rest()) {
+    if g.rests(block, rest()) || crate::gpu_owned::is_owned_block(block) {
         return false;
     }
     // Ahead of the protection.
@@ -2790,6 +2859,7 @@ pub struct KernelWrite(usize, usize);
 /// write fail (the kernel does not fault into our handler): a read cut
 /// short, which the title takes for what the file holds.
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
+    crate::gpu_owned::demote_range(at, len, "kernel_write");
     // The kernel's write does not fault into the handler.
     materialize(at, len);
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
@@ -2906,6 +2976,15 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
 /// again - and are, the pages noted written, which also has the next check
 /// guard the new view ([`cover`]).
 pub(crate) fn views_mapped(section: usize, offset: u64, len: usize) {
+    // GPU-resident blocks on other views of these pages go back to the CPU
+    // before a write through the new view can miss their no-access guard.
+    if crate::gpu_owned::any_owned() {
+        for (at, n) in crate::inplace::all_views_of_section(section, offset, len) {
+            if crate::gpu_owned::any_in(at, at.saturating_add(n)) {
+                crate::gpu_owned::demote_range(at, n, "alias_view_mapped");
+            }
+        }
+    }
     if !view_guard() {
         return;
     }
@@ -3167,6 +3246,7 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 /// neither guarded nor writable) and a kernel read into it fail, so the
 /// write access is given back.
 pub fn title_memory_remapped(at: usize, len: usize) {
+    crate::gpu_owned::forget_range(at, len);
     crate::texback::remapped(at, len);
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));
 }
@@ -3177,6 +3257,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// before the unmapping would leave the address guarded, clean and known by
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
+    crate::gpu_owned::forget_range(at, len);
     crate::texback::remapped(at, len);
     let mut g = title_memory_changed(at, len);
     if CHANGING.get().0 && len != 0 {
@@ -3201,6 +3282,9 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    if len != 0 {
+        crate::gpu_owned::forget_range(at, len);
+    }
     let ro_len = if len != 0 {
         len
     } else if crate::shadow::has_gpu_readonly_from(at) {
@@ -3428,6 +3512,20 @@ pub(crate) fn install() {
             unsafe { (*context).Rip = exit as u64 };
             EXCEPTION_CONTINUE_EXECUTION
         };
+        // A GPU-resident piece the CPU touched: pulled back from the card
+        // (`crate::gpu_owned`), and the access made again.
+        if ours.is_none()
+            && r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && (r.ExceptionInformation[0] == READ || r.ExceptionInformation[0] == WRITE)
+            && crate::gpu_owned::handle_fault(
+                r.ExceptionInformation[1],
+                r.ExceptionInformation[0] == WRITE,
+                r.ExceptionAddress as usize,
+            )
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         // Memory the runtime mapped lazily: mapped now, and the access is
         // made again (any access, the title's or ours).
         if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS

@@ -2409,7 +2409,12 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
             // SAFETY: plain data the query filled in.
             let valid = asked && unsafe { entry.VirtualAttributes.Flags } & 1 != 0;
             let mut byte = [0u8];
-            if valid || crate::host::read_into(((page + i) * KERNEL_PAGE) as *const u8, &mut byte) {
+            // (A GPU-resident block is there: its no-access guard is ours, and
+            // reading it would pull it back from the card.)
+            if valid
+                || crate::gpu_owned::is_owned_block((page + i) * KERNEL_PAGE / crate::gpu_owned::BLOCK)
+                || crate::host::read_into(((page + i) * KERNEL_PAGE) as *const u8, &mut byte)
+            {
                 there += 1;
             } else if all {
                 return (there, of);

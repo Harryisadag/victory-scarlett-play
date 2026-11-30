@@ -574,6 +574,7 @@ pub(crate) fn sync_heaps() {
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
                 let lead = (start + first * step) as usize;
                 let records: &[u8] = if in_place {
+                    crate::gpu_owned::pin_class4_range(from, to.saturating_sub(from), "heap_sync");
                     // Read where they are, each record once, and compared
                     // as it is read (`host::Copied::changes_in_place`).
                     let count = (to.saturating_sub(lead) as u64 / step).min(slots.end.saturating_sub(first));

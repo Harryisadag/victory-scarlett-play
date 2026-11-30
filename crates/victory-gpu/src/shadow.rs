@@ -54,6 +54,9 @@ pub(crate) struct Shadow {
     /// submission's refreshes take it only when a shader may be writing
     /// ([`Shadow::nothing_new_in`]). Set under `pending`'s lock.
     has_pending: std::sync::atomic::AtomicBool,
+    /// How many 64 KiB pieces of this copy are GPU-resident (`crate::gpu_owned`,
+    /// `VICTORY_GPU_RESIDENT`; Whiplash NVIDIA, GPL).
+    owned_blocks: std::sync::atomic::AtomicUsize,
     /// With [`relay`]: how many submissions not yet copied back declared
     /// each range of `pending` ([`Flights`]). Locked inside `pending`'s
     /// lock.
@@ -3413,6 +3416,9 @@ fn under_wide() -> bool {
 /// shortcut: a piece with very many runs has them joined over small gaps,
 /// where the old race is left.
 fn put_changed(at: usize, title: &[u8], merged: &[u8]) -> usize {
+    if crate::gpu_owned::any_owned() {
+        crate::gpu_owned::demote_range(at, merged.len(), "put_bytes");
+    }
     crate::watch::landing(at, title.len());
     if !exact_back() {
         crate::host::write_mapped(at as *mut u8, merged.as_ptr(), merged.len());
@@ -3708,6 +3714,7 @@ static LIVE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 
 impl Drop for Shadow {
     fn drop(&mut self) {
+        crate::gpu_owned::forget_shadow(self.id, self.start, self.len);
         if self.place.is_some() {
             // Never counted with the copies (`Shadow::placed`).
             crate::inplace::gone(self.window, self.len);
@@ -4359,6 +4366,7 @@ impl Shadow {
             watched: AtomicU8::new(0),
             pending: Mutex::default(),
             has_pending: std::sync::atomic::AtomicBool::new(false),
+            owned_blocks: std::sync::atomic::AtomicUsize::new(0),
             flights: Mutex::default(),
             before: Mutex::default(),
             merging: RwLock::default(),
@@ -4896,6 +4904,87 @@ impl Shadow {
         piece_at(self.start as usize, self.len as usize, piece)
     }
 
+    // --- GPU-resident pieces (`crate::gpu_owned`; from Whiplash NVIDIA, GPL) ---
+
+    /// Whether this copy is a loose window outside a title buffer.
+    pub(crate) fn is_window(&self) -> bool {
+        self.window
+    }
+
+    /// Whether this copy has any GPU-resident 64 KiB pieces.
+    #[inline]
+    pub(crate) fn has_owned(&self) -> bool {
+        self.owned_blocks.load(Ordering::Acquire) != 0
+    }
+
+    #[inline]
+    pub(crate) fn add_owned_blocks(&self, n: usize) {
+        self.owned_blocks.fetch_add(n, Ordering::Release);
+    }
+
+    #[inline]
+    pub(crate) fn sub_owned_blocks(&self, n: usize) {
+        let _ = self.owned_blocks.fetch_update(Ordering::Release, Ordering::Acquire, |cur| Some(cur.saturating_sub(n)));
+    }
+
+    /// The asking at which the 64 KiB piece at `piece_va` was last copied from
+    /// title memory, its page's or a whole range's (0: never).
+    pub(crate) fn copied_at_piece(&self, piece_va: usize) -> u64 {
+        let base = self.start as usize / PAGE;
+        let idx = (piece_va / PAGE).saturating_sub(base);
+        let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+        let page_at = copied.pages.get(idx).copied().unwrap_or(0);
+        page_at.max(copied.ranged_for(piece_va, piece_va.saturating_add(PAGE)))
+    }
+
+    /// The asking at which that page itself was last written and copied (not
+    /// a whole range's).
+    pub(crate) fn page_copied_at(&self, piece_va: usize) -> u64 {
+        let base = self.start as usize / PAGE;
+        let idx = (piece_va / PAGE).saturating_sub(base);
+        self.copied.lock().unwrap_or_else(|e| e.into_inner()).pages.get(idx).copied().unwrap_or(0)
+    }
+
+    /// Whether this copy's title memory is write-watched or guarded.
+    pub(crate) fn is_watched(&self) -> bool {
+        self.watched.load(Ordering::Relaxed) != NOT_WATCHED
+    }
+
+    /// Whether this copy's title memory is guarded read-only.
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.watched.load(Ordering::Relaxed) == GUARDED
+    }
+
+    /// The CPU side of a GPU-resident piece demoted back: `bytes` (the card's) at
+    /// `offset`, and its page marked stale so a later CPU write is found.
+    pub(crate) fn write_cpu_mirror_and_invalidate(&self, offset: usize, bytes: &[u8]) {
+        if !self.data.is_null() && offset.saturating_add(bytes.len()) <= self.len as usize {
+            // SAFETY: inside `data`; `gpu_owned` keeps the piece out of `update`
+            // until this returns.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(offset), bytes.len()) };
+            self.changed(offset, offset + bytes.len());
+            self.note_landing(offset, offset + bytes.len());
+        }
+        self.invalidate_copied_piece(offset);
+    }
+
+    /// The 64 KiB piece at `offset` marked stale, so the next refresh looks at
+    /// title memory there again.
+    pub(crate) fn invalidate_copied_piece(&self, offset: usize) {
+        let va = (self.start as usize).saturating_add(offset);
+        let base = self.start as usize / PAGE;
+        let idx = (va / PAGE).saturating_sub(base);
+        let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = copied.pages.get_mut(idx) {
+            *slot = 0;
+        }
+        for r in &mut copied.ranged {
+            if r.0 < va.saturating_add(PAGE) && r.1 > va {
+                *r = (0, 0, 0);
+            }
+        }
+    }
+
     /// The copy's bytes at offsets `[from, to)` change: a kept snapshot is
     /// not current there any more.
     fn changed(&self, from: usize, to: usize) {
@@ -4952,6 +5041,18 @@ impl Shadow {
         if busy.is_empty() {
             return false;
         }
+        // GPU-resident pieces stay the card's (their title memory is
+        // no-access): title memory cannot be newer there.
+        let busy = if self.has_owned() && crate::gpu_owned::any_in(from, to) {
+            let filtered: Vec<(usize, usize)> =
+                busy.into_iter().flat_map(|(a, e)| crate::gpu_owned::unowned_subranges(a, e)).collect();
+            if filtered.is_empty() {
+                return false;
+            }
+            filtered
+        } else {
+            busy
+        };
         if self.watched.load(Ordering::Relaxed) == NOT_WATCHED {
             return true;
         }
@@ -5003,6 +5104,17 @@ impl Shadow {
         if busy.is_empty() {
             return false;
         }
+        // As `stale_under_writes`: GPU-resident pieces left out.
+        let busy = if self.has_owned() && crate::gpu_owned::any_in(from, to) {
+            let filtered: Vec<(usize, usize)> =
+                busy.into_iter().flat_map(|(a, e)| crate::gpu_owned::unowned_subranges(a, e)).collect();
+            if filtered.is_empty() {
+                return false;
+            }
+            filtered
+        } else {
+            busy
+        };
         if self.watched.load(Ordering::Relaxed) == NOT_WATCHED {
             note_stale(0);
             return true;
@@ -5347,11 +5459,40 @@ impl Shadow {
             }
             self.watched.store(NOT_WATCHED, Ordering::Relaxed);
         }
+        // The whole copy goes around GPU-resident pieces.
+        if self.has_owned() && crate::gpu_owned::any_in(from, to) {
+            let parts = crate::gpu_owned::unowned_subranges(from, to);
+            let kept: usize = parts.iter().map(|&(a, b)| b - a).sum();
+            let skipped = (to - from).saturating_sub(kept);
+            if skipped > 0 {
+                crate::gpu_owned::note_skipped_refresh(skipped as u64);
+            }
+            return parts.into_iter().map(|(a, b)| self.update_free_whole(a, b)).sum();
+        }
+        self.update_free_whole(from, to)
+    }
+
+    /// [`Shadow::update_free`]'s whole copy of `[from, to)`.
+    fn update_free_whole(&self, from: usize, to: usize) -> usize {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::WholeBytes, (to - from) as u64);
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         self.copy(from, to);
+        // Whole pages marked copied on unwatched buffers too, so `gpu_owned`
+        // can take their GPU-written pieces after this first upload.
+        if self.card.is_some() && crate::gpu_owned::enabled() {
+            let base = self.start as usize / PAGE;
+            let (first, last) = (from.div_ceil(PAGE), to / PAGE);
+            if first < last {
+                let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+                for page in first..last {
+                    if copied.pages.get(page - base) == Some(&0) {
+                        copied.set(page - base, 1);
+                    }
+                }
+            }
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
         to - from
@@ -5433,6 +5574,9 @@ impl Shadow {
         let first_page = from / PAGE;
         let last = (to - 1) / PAGE;
         let fast = copy_fast() && (state.unseen == 0 || ranged != 0);
+        // GPU-resident pieces (`crate::gpu_owned`) are the card's: not copied.
+        let has_owned = self.has_owned();
+        let mut skipped_owned_pages = 0u64;
         if fast {
             // Every page of the range was taken before, so only the pages in
             // `written` can be stale ([`crate::watch::nothing_new_in`]): the
@@ -5440,6 +5584,10 @@ impl Shadow {
             // refreshes' joined ranges make long (Spiderelite COPY_FAST).
             for &(page, write) in written {
                 if page < first_page || page > last {
+                    continue;
+                }
+                if has_owned && crate::gpu_owned::is_owned_block(page) {
+                    skipped_owned_pages += 1;
                     continue;
                 }
                 let taken = state.pages[page - base].max(ranged);
@@ -5466,6 +5614,13 @@ impl Shadow {
                     }
                     _ => 0,
                 };
+                if has_owned && crate::gpu_owned::is_owned_block(page) {
+                    if let Some((first, known)) = run.take() {
+                        runs.push(((first * PAGE).max(from), (page * PAGE).min(to), known));
+                    }
+                    skipped_owned_pages += 1;
+                    continue;
+                }
                 let taken = state.pages[page - base].max(ranged);
                 if taken == 0 || write > taken {
                     // A page only partly in the range is copied in part: it
@@ -5498,6 +5653,9 @@ impl Shadow {
         // asks the journal; the grouped asks hold the journal and take this
         // lock: the order the other way round hung in Spiderelite's tests).
         drop(state);
+        if skipped_owned_pages > 0 {
+            crate::gpu_owned::note_skipped_refresh(skipped_owned_pages * PAGE as u64);
+        }
         if runs.is_empty() {
             return 0;
         }
@@ -5512,7 +5670,7 @@ impl Shadow {
             }
         }
         let bytes = self.take_all(runs);
-        if crate::watch::light() {
+        if crate::watch::light() && skipped_owned_pages == 0 {
             // All of the range is in the copy as of this asking.
             let mut state = self.copied.lock().unwrap_or_else(|e| e.into_inner());
             state.note_ranged(from, to, now);

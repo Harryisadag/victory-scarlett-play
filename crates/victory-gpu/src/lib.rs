@@ -71,6 +71,9 @@ mod port;
 #[cfg(windows)]
 pub mod port_descriptors;
 #[cfg(windows)]
+mod gpu_owned;
+mod gpu_ro;
+#[cfg(windows)]
 mod land;
 pub mod list;
 #[cfg(windows)]
