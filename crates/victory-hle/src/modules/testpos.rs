@@ -12,6 +12,10 @@
 //! `%LOCALAPPDATA%ictory	est-spots.txt` (and the log), to name places for
 //! test runs.
 //!
+//! `VICTORY_TEST_GODMODE=1`: the player cannot be hurt (the trainer's god mode:
+//! the health component's invincible flag, the damage component's two counters
+//! zeroed), every half second, so a held test run is not ended by a fall or a fight.
+//!
 //! `VICTORY_TEST_TELEPORT=x,y,z`: that long after the player first exists
 //! (`VICTORY_TEST_TELEPORT_AFTER`, seconds, default 45) the player (and the
 //! vehicle they are in) is put there, three times over three seconds while the
@@ -27,6 +31,8 @@
 use std::time::{Duration, Instant};
 
 const PLAYER: usize = 0x0ab5_6e38;
+const COMP_DMG: usize = 0x04e7_26b0;
+const COMP_12: usize = 0x04e5_9150;
 const CUR_VEH: usize = 0x0ab7_60c8;
 const BLIP_MGR: usize = 0x0a95_1458;
 const RENDER_FLAGS: [usize; 2] = [0x076b_8fe0, 0x076b_8fe4];
@@ -189,7 +195,8 @@ pub fn start(base: usize) {
     let rt_gate = std::env::var_os("VICTORY_OPT_RT_GATE").is_some_and(|v| v == "1");
     let scanning = std::env::var_os("VICTORY_TEST_TELEPORT_SCAN").is_some();
     let key = std::env::var_os("VICTORY_POS_KEY").is_some_and(|v| v == "1");
-    if !log && to.is_none() && !rt_gate && !scanning && !key {
+    let god = std::env::var_os("VICTORY_TEST_GODMODE").is_some_and(|v| v == "1");
+    if !log && to.is_none() && !rt_gate && !scanning && !key && !god {
         return;
     }
     let after = std::env::var("VICTORY_TEST_TELEPORT_AFTER")
@@ -231,6 +238,24 @@ pub fn start(base: usize) {
             }
             let Some(ped) = player(base) else { continue };
             let Some(now) = position(ped) else { continue };
+            if god && let Some(handle) = peek::<u32>(ped + 0x9c).filter(|&h| h != 0 && h != 0x1ffff) {
+                // SAFETY: the title's own component lookups by entity handle (the trainer's
+                // calls, image checked by `fits_title`); results checked before use.
+                unsafe {
+                    let health: extern "C" fn(u32) -> usize = std::mem::transmute(base + COMP_12);
+                    let comp = health(handle);
+                    if comp > 0x10000 && let Some(flags) = peek::<u32>(comp + 0x10) && flags & 2 == 0 {
+                        poke(comp + 0x10, flags | 2);
+                        tracing::info!("test god mode on (VICTORY_TEST_GODMODE)");
+                    }
+                    let damage: extern "C" fn(u32) -> usize = std::mem::transmute(base + COMP_DMG);
+                    let dc = damage(handle);
+                    if dc > 0x10000 {
+                        poke(dc + 0x154, 0u32);
+                        poke(dc + 0x158, 0u32);
+                    }
+                }
+            }
             if key {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F8};
                 // SAFETY: a plain query of the key's state.
@@ -305,7 +330,7 @@ pub fn start(base: usize) {
                     tracing::info!(sprite, x = p[0], y = p[1], z = p[2], "map marker (VICTORY_POSLOG)");
                 }
             }
-            if !log && !rt_gate && !hold && !scanning && !key && moved >= 3 {
+            if !log && !rt_gate && !hold && !scanning && !key && !god && moved >= 3 {
                 return;
             }
         }
