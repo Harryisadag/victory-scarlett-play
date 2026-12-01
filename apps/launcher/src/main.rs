@@ -99,13 +99,16 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if found > 0 { 0 } else { 2 });
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([760.0, 720.0]).with_min_inner_size([620.0, 520.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([820.0, 700.0]).with_min_inner_size([680.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
         &format!("victory-scarlett-play {}", update::VERSION),
         options,
-        Box::new(|_cc| Ok(Box::new(App::new()))),
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(App::new()))
+        }),
     )
 }
 
@@ -140,6 +143,8 @@ struct App {
     save_pick: Option<(std::path::PathBuf, Vec<(saves::Slot, bool)>)>,
     /// The last save action's result (error?, text).
     save_note: Option<(bool, String)>,
+    /// The page shown.
+    tab: Tab,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -170,6 +175,7 @@ impl App {
             storage: None,
             save_pick: None,
             save_note: None,
+            tab: Tab::Play,
             cfg,
         };
         // An engine whose shader translator changed (`SHADER_GEN`): every shader is made again, so the next Play builds
@@ -388,7 +394,7 @@ Crash files (in the logs folder): {}", crashes.iter().filter_map(|p| p.file_name
                         self.cfg.save();
                     }
                 });
-                ui.label(RichText::new("You can change this any time under Settings.").small().weak());
+                ui.label(RichText::new("You can change this any time on the Tools page.").small().weak());
             });
     }
 }
@@ -406,379 +412,602 @@ impl eframe::App for App {
         }
         self.ui_consent(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("victory-scarlett-play");
-                ui.label(RichText::new("Two builds of VIctory: Scarlett and NVIDIA-RT. Bring your own dump - no game files are included.").weak());
-                ui.add_space(6.0);
+        // The header: name, version and the tabs.
+        egui::TopBottomPanel::top("header").frame(egui::Frame::new().fill(theme::HEADER).inner_margin(egui::Margin::symmetric(16, 10))).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("VICTORY").size(24.0).strong().color(theme::ACCENT));
+                ui.label(RichText::new("scarlett-play").size(24.0).color(theme::TEXT_DIM));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("v{}", update::VERSION)).color(theme::TEXT_DIM));
+                    if self.job.is_some() {
+                        ui.add(egui::Spinner::new().color(theme::ACCENT));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                for tab in Tab::ALL {
+                    let on = self.tab == tab;
+                    let text = RichText::new(tab.label()).size(15.0).color(if on { Color32::WHITE } else { theme::TEXT_DIM });
+                    let button = egui::Button::new(text)
+                        .fill(if on { theme::ACCENT_DARK } else { Color32::TRANSPARENT })
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(egui::vec2(0.0, 30.0));
+                    if ui.add(button).clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+        });
+
+        // The footer: where things are kept, and the links.
+        egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(theme::HEADER).inner_margin(egui::Margin::symmetric(16, 6))).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("Logs").on_hover_text("Open the logs folder").clicked() {
+                    let _ = std::fs::create_dir_all(config::logs_dir());
+                    let _ = std::process::Command::new("explorer").arg(config::logs_dir()).spawn();
+                }
+                if ui.add_enabled(!matches!(self.update, UpdateState::Checking(_) | UpdateState::Installing(_)), egui::Button::new("Check for updates").small()).clicked() {
+                    self.start_update_check();
+                }
+                ui.hyperlink_to("Project page", format!("https://github.com/{}", update::REPO));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("Caches and saves: {}", config::home().display())).small().color(theme::TEXT_DIM));
+                });
+            });
+        });
+
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 self.ui_update_banner(ui);
-
-                // --- Game folder
-                ui.add_space(8.0);
-                ui.label(RichText::new("1. Your game folder").strong());
-                ui.horizontal(|ui| {
-                    let shown = self.cfg.game_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "not chosen".into());
-                    ui.label(shown);
-                    if ui.add_enabled(!self.busy(), egui::Button::new("Choose...")).clicked()
-                        && let Some(dir) = rfd::FileDialog::new().set_title("The folder with game_scarlett_master.exe").pick_folder()
-                    {
-                        match game::check_game_dir(&dir) {
-                            Ok(()) => {
-                                self.cfg.game_dir = Some(dir);
-                                self.cfg.save();
-                                self.note = None;
-                            }
-                            Err(e) => self.note = Some((true, e)),
-                        }
+                match self.tab {
+                    Tab::Play => self.ui_play(ctx, ui),
+                    Tab::Graphics => self.ui_settings(ui, Self::ui_graphics),
+                    Tab::Controls => self.ui_settings(ui, Self::ui_controls),
+                    Tab::Saves => self.ui_saves(ui),
+                    Tab::Tools => {
+                        self.ui_settings(ui, Self::ui_launcher_options);
+                        ui.add_space(8.0);
+                        self.ui_tools(ui);
                     }
-                });
-
-                // --- Hardware
-                ui.add_space(8.0);
-                ui.label(RichText::new("2. Your PC").strong());
-                let hw = &self.hw;
-                egui::Grid::new("hw").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
-                    ui.label("CPU");
-                    ui.label(format!("{} ({} threads, AVX2 {})", hw.cpu, hw.threads, if hw.avx2 { "yes" } else { "NO" }));
-                    ui.end_row();
-                    ui.label("GPU");
-                    ui.label(format!("{} - {:.0} GB, driver {}", hw.gpu, hw.vram_gb, hw.driver));
-                    ui.end_row();
-                    ui.label("Memory");
-                    ui.label(format!("{:.0} GB RAM ({:.1} free), RAM + page file {:.0} GB", hw.ram_gb, hw.free_ram_gb, hw.commit_limit_gb));
-                    ui.end_row();
-                    ui.label("Windows");
-                    ui.label(&hw.windows);
-                    ui.end_row();
-                });
-                for f in self.hw.findings() {
-                    let color = if f.blocking { Color32::from_rgb(220, 80, 70) } else { Color32::from_rgb(210, 160, 50) };
-                    ui.colored_label(color, format!("{} {}", if f.blocking { "✖" } else { "⚠" }, f.text));
+                    Tab::Pc => self.ui_pc(ui),
                 }
-                if self.engine_exe().is_none() {
-                    ui.colored_label(
-                        Color32::from_rgb(220, 80, 70),
-                        format!(
-                            "✖ victory.exe was not found next to the launcher (expected in the '{}' folder). Re-extract the release zip.",
-                            if self.cfg.engine == Engine::Scarlett { "victory" } else { "victory-rt" }
-                        ),
-                    );
-                }
-
-                // --- Settings
-                ui.add_space(8.0);
-                ui.label(RichText::new("3. Settings").strong());
-                let busy = self.busy();
-                ui.add_enabled_ui(!busy, |ui| {
-                    let auto = presets::pick(&self.hw);
-                    let current = presets::chosen(&self.cfg, &self.hw);
-                    let mut changed = false;
-                    ui.horizontal(|ui| {
-                        ui.label("Game layer:");
-                        let rt_there = self.rt_exe.is_some();
-                        let r = ui
-                            .add_enabled(rt_there, egui::RadioButton::new(self.cfg.engine == Engine::NvidiaRt, "NVIDIA-RT (recommended)"))
-                            .on_hover_text("Kemerd/VIctory-NVIDIA-RT: a faster frame pipeline (11.8 -> 21.9 fps median on its author's RTX 5090), DLSS, frame generation up to 6x, Reflex, HDR10, 21:9 and 32:9. F1 in the game is its settings menu, F3 its stats. No setup: the first session translates as it goes.")
-                            .on_disabled_hover_text("victory-rt\\victory.exe is not in this folder");
-                        if r.clicked() && self.cfg.engine != Engine::NvidiaRt {
-                            self.cfg.engine = Engine::NvidiaRt;
-                            changed = true;
-                        }
-                        changed |= ui
-                            .radio_value(&mut self.cfg.engine, Engine::Scarlett, "Scarlett")
-                            .on_hover_text("Op-lite/victory-scarlett with this project's fixes: the first-run setup records the opening so faces and scenes come out right; mouse & keyboard in a GTA PC layout. Slower on NVIDIA cards; the one for AMD cards")
-                            .changed();
-                    });
-                    let scarlett = self.cfg.engine == Engine::Scarlett;
-                    if !scarlett {
-                        changed |= ui_preset(ui, &mut self.cfg.rt, &self.hw);
-                        changed |= ui_rt(ui, &mut self.cfg.rt, self.hw.vendor == hardware::Vendor::Nvidia, &self.hw.gpu, self.hw.vram_gb);
-                        changed |= ui
-                            .checkbox(&mut self.cfg.rt.scarlett_fixes, "Scarlett's fixes (depth planes in time for tiled lighting, storage workers per CPU core)")
-                            .on_hover_text("Ported from the Scarlett build: VICTORY_PLANE_NOW and VICTORY_DSTORAGE_WORKERS=physical. Turn off to compare.")
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.cfg.rt.cut_hold, "Wait at scene changes until the scene has loaded (from Scarlett; can freeze for seconds in the open world)")
-                            .on_hover_text("At a camera cut the game waits (up to 3 s) for its reads and pipelines instead of showing black ground and missing objects")
-                            .changed();
-                        // One choice for the controls: keyboard and mouse sets its keys, the mouse and the
-                        // prompts together (three separate boxes did not agree with each other).
-                        let mut keyboard = self.cfg.rt.native_mouse;
-                        ui.horizontal(|ui| {
-                            ui.label("Controls:");
-                            changed |= ui.radio_value(&mut keyboard, false, "Controller").changed();
-                            changed |= ui
-                                .radio_value(&mut keyboard, true, "Keyboard & mouse (GTA V PC keys)")
-                                .on_hover_text("W A S D move, mouse looks, left/right click shoot/aim, Shift sprint, Space jump, F enter vehicle, E interact, R reload, Tab weapon wheel, Q cover, Ctrl crouch, C look behind, V camera, Esc/P pause, arrows phone. The game's prompts show these keys. Keys and mouse speed: bindings.ini in %LOCALAPPDATA%/victory ([ and ] change the speed in game).")
-                                .changed();
-                        });
-                        self.cfg.rt.native_mouse = keyboard;
-                        self.cfg.rt.keyboard_icons = keyboard;
-                        self.cfg.kbm = keyboard;
-                        if keyboard {
-                            changed |= ui
-                                .checkbox(&mut self.cfg.rt.mouse_1to1, "1:1 mouse aiming (experimental: if the camera does not turn, untick it)")
-                                .on_hover_text("The mouse goes straight into the game's own aiming. Off, the mouse drives the camera like a stick: always works, a little less direct.")
-                                .changed();
-                        }
-                        changed |= ui
-                            .checkbox(&mut self.cfg.rt.mod_menu, "Mod menu (Insert opens it): teleport, vehicles, god mode, weather... (offline)")
-                            .on_hover_text("The Swave mod menu (from VIctory-TUFF): an overlay over the game window. Insert opens and closes it; arrow keys, Enter and Backspace work it. F8 saves where you stand to %LOCALAPPDATA%/victory/test-spots.txt.")
-                            .changed();
-                    }
-                    if scarlett {
-                    changed |= ui
-                        .checkbox(&mut self.cfg.kbm, "Mouse & keyboard (GTA PC layout - press F2 or ~ in game to lock the mouse for looking, Esc to free it)")
-                        .on_hover_text("W A S D move, mouse looks, left/right click shoot/aim, Shift sprint, Space jump, F enter vehicle, R reload, Tab weapon wheel, Q cover, E interact, Ctrl crouch, C look back, V camera, P pause, M phone. An Xbox controller works at the same time.")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.cfg.cut_hold, "Hold the picture at scene changes until the scene has loaded")
-                        .on_hover_text("After a camera cut the last picture stays up to 0.8 s while the new scene streams in, instead of showing black ground and missing textures")
-                        .changed();
-                    changed |= ui.checkbox(&mut self.cfg.hooks, "Faster memory hooks (10-15 ms a frame less; a few small textures may flicker)").changed();
-                    }
-                    changed |= ui.checkbox(&mut self.cfg.minimize_while_playing, "Minimise the launcher while the game runs").changed();
-                    if report::available() {
-                        let mut on = self.cfg.reports != Some(false);
-                        if ui.checkbox(&mut on, "Send a report after each session (hardware, fps, crash logs)").changed() {
-                            self.cfg.reports = Some(on);
-                            changed = true;
-                        }
-                        if on {
-                            changed |= ui.checkbox(&mut self.cfg.report_screenshots, "   with up to 4 small screenshots").changed();
-                        }
-                    }
-                    changed |= ui.checkbox(&mut self.cfg.check_updates, "Check for updates at start").changed();
-                    // The NVIDIA-RT layer's choices are all shown above; Advanced is Scarlett's.
-                    if scarlett {
-                    egui::CollapsingHeader::new("Advanced").default_open(false).show(ui, |ui| {
-                        if scarlett {
-                        egui::ComboBox::from_label("Preset")
-                            .selected_text(if self.cfg.preset.is_none() { format!("Automatic: {}", auto.label) } else { current.label.to_owned() })
-                            .show_ui(ui, |ui| {
-                                changed |= ui.selectable_value(&mut self.cfg.preset, None, format!("Automatic: {}", auto.label)).changed();
-                                for p in presets::ALL {
-                                    changed |= ui
-                                        .selectable_value(&mut self.cfg.preset, Some(p.name.to_owned()), format!("{}{}", p.label, if p.tested { "" } else { " (untested)" }))
-                                        .changed();
-                                }
-                            });
-                        ui.label(RichText::new(current.about).small().weak());
-                        ui.horizontal(|ui| {
-                            ui.label("Lighting:");
-                            changed |= ui.radio_value(&mut self.cfg.lighting, Lighting::Fast, "Standard").on_hover_text("The game's lighting without ray tracing (recommended)").changed();
-                            changed |= ui.radio_value(&mut self.cfg.lighting, Lighting::Balanced, "Brighter shadows").on_hover_text("Adds a fill light where shadows come out too dark: same speed, an approximation").changed();
-                            changed |= ui.radio_value(&mut self.cfg.lighting, Lighting::RayTraced, "Ray traced").on_hover_text("The game's own ray tracing: right lighting, much slower").changed();
-                        });
-                        if self.cfg.kbm {
-                            ui.horizontal(|ui| {
-                                ui.label("Mouse sensitivity:");
-                                changed |= ui.add(egui::Slider::new(&mut self.cfg.mouse_sensitivity, 0.25..=3.0).step_by(0.05)).changed();
-                                changed |= ui.checkbox(&mut self.cfg.mouse_invert_y, "Invert Y").changed();
-                            });
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Render scale:");
-                            changed |= ui.radio_value(&mut self.cfg.render_scale, 1.0, "Full").changed();
-                            changed |= ui.radio_value(&mut self.cfg.render_scale, 0.75, "75%").on_hover_text("Less work for the graphics card, a little softer").changed();
-                            changed |= ui.radio_value(&mut self.cfg.render_scale, 0.5, "50%").on_hover_text("Much less work for the graphics card, softer; helps weaker cards, not a slow CPU").changed();
-                        });
-                        }
-                        if scarlett {
-                        ui.horizontal(|ui| {
-                            ui.label("Console mode:");
-                            let preset_console = current.console;
-                            changed |= ui
-                                .radio_value(&mut self.cfg.console, None, format!("Automatic ({})", if preset_console == "series-s" { "Series S" } else { "Series X" }))
-                                .changed();
-                            changed |= ui
-                                .radio_value(&mut self.cfg.console, Some("series-x".into()), "Series X")
-                                .on_hover_text("Full resolution (the game renders at 1440p and upscales)")
-                                .changed();
-                            changed |= ui
-                                .radio_value(&mut self.cfg.console, Some("series-s".into()), "Series S")
-                                .on_hover_text("Lower resolution and smaller memory budgets: easier on the graphics card and VRAM; does little for a slow CPU")
-                                .changed();
-                        });
-                        }
-                    });
-                    }
-                    if changed {
-                        self.cfg.save();
-                    }
-                });
-
-                // --- Setup and play
-                ui.add_space(8.0);
-                ui.label(RichText::new("4. Play").strong());
-                let ready = self.cfg.game_dir.is_some() && self.engine_exe().is_some() && !self.blocking();
-                if self.cfg.engine == Engine::NvidiaRt && !rt::has_dlss() {
-                    ui.colored_label(
-                        Color32::from_rgb(210, 160, 50),
-                        "⚠ NVIDIA's DLSS and frame generation files are not on this PC yet: without them the game uses its own upscaling and no frame generation.",
-                    );
-                    if ui
-                        .add_enabled(!busy && self.rt_exe.is_some(), egui::Button::new("Download them from NVIDIA's GitHub (about 70 MB, once)"))
-                        .on_hover_text("NVIDIA's own files under NVIDIA's licences, from github.com/NVIDIA-RTX/Streamline, into %LOCALAPPDATA%\\victory\\nvidia-sdk. Not part of this project.")
-                        .clicked()
-                        && let Some(exe) = self.rt_exe.clone()
-                    {
-                        self.note = None;
-                        self.job = Some((JobKind::Dlss, jobs::get_dlss(exe)));
-                    }
-                }
-                // AMD FSR 3 frame generation: what a card without DLSS frame generation has (or what was asked for).
-                let wants_fsr = self.cfg.rt.fg_type == "fsr" || (self.cfg.rt.fg_type == "auto" && !fsr::dlss_framegen_card(&self.hw.gpu));
-                if self.cfg.engine == Engine::NvidiaRt && wants_fsr && self.cfg.rt.framegen != 1 && !fsr::ready() {
-                    ui.colored_label(
-                        Color32::from_rgb(210, 160, 50),
-                        "⚠ Frame generation on this card is AMD FSR 3's (2x), and its files are not on this PC yet.",
-                    );
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Download them from AMD's GitHub (about 30 MB, once)"))
-                        .on_hover_text("AMD's signed FidelityFX DLLs (SDK v2.4.0, checked against their SHA-256) and AMD's licence, into %LOCALAPPDATA%\\victory-scarlett-play\\fidelityfx. Not part of this project.")
-                        .clicked()
-                    {
-                        self.note = None;
-                        self.job = Some((JobKind::Fsr, jobs::get_fsr()));
-                    }
-                }
-                let setup_done = self.setup_done();
-                if !setup_done {
-                    if jobs::recorded(&self.cfg) {
-                        ui.label("New build or settings: the game's shaders are translated again and the recorded graphics compiled ahead. About 6 minutes. (Play does this by itself too.)");
-                        ui.checkbox(&mut self.record_opening, "Also record the opening again (not needed after an update; about 9 minutes more)");
-                    } else {
-                        // No recording for this lighting yet (first run, or ray tracing switched on): record it.
-                        self.record_opening = true;
-                        ui.label("First-run setup has not been done yet for this lighting. It translates the game's shaders, plays the opening by itself in a black window to record the graphics it needs (nothing is shown, so the story isn't spoiled - don't touch it), and compiles them ahead, so faces, skin and the first scenes come out right when you play. About 15 minutes, once.");
-                        ui.checkbox(&mut self.record_opening, "Include the opening recording (recommended; uses a separate, temporary save)");
-                    }
-                }
-                if self.cfg.engine == Engine::NvidiaRt && self.job.is_none() {
-                    ui.checkbox(&mut self.rt_preload, "Build all shaders first, this time (once: a few minutes, then no stutter from new shaders; the launcher shows the time left)")
-                        .on_hover_text("Not needed: without it the game builds them as it goes, so the first sessions stutter. Run it again after an update of this launcher or a new graphics driver. Stopped, it goes on where it was next time.");
-                }
-                if self.job.is_none() {
-                    let (free_ram, free_commit) = hardware::free_now();
-                    match hardware::memory_advice(free_ram, free_commit) {
-                        Some((true, text)) => {
-                            ui.colored_label(Color32::from_rgb(220, 80, 70), format!("✖ {text}"));
-                        }
-                        Some((false, text)) => {
-                            ui.colored_label(Color32::from_rgb(210, 160, 50), format!("⚠ {text}"));
-                        }
-                        None => {
-                            ui.label(RichText::new(format!("{free_ram:.0} GB of RAM free - good.")).small().weak());
-                        }
-                    }
-                    // Keep the figure current while the window is open.
-                    ctx.request_repaint_after(std::time::Duration::from_secs(3));
-                }
-                ui.horizontal(|ui| {
-                    let can = ready && !busy;
-                    if self.cfg.engine == Engine::Scarlett
-                        && ui.add_enabled(can, egui::Button::new(RichText::new(if setup_done { "Run setup again" } else { "Run first-run setup" }))).clicked()
-                        && let Some(exe) = self.exe.clone()
-                    {
-                        self.note = None;
-                        self.job = Some((JobKind::Setup, jobs::setup(exe, self.cfg.clone(), self.hw.clone(), self.record_opening)));
-                    }
-                    let play = egui::Button::new(RichText::new("  ▶  Play  ").size(20.0).strong());
-                    let r = ui.add_enabled(can, play);
-                    let r = if setup_done {
-                        r
-                    } else if jobs::recorded(&self.cfg) {
-                        r.on_hover_text("New build or settings: Play first brings the shaders and recorded graphics up to date (a few minutes), then starts the game")
-                    } else {
-                        r.on_hover_text("Setup not done: the first session will have missing faces and pop-in (run the first-run setup first)")
-                    };
-                    if r.clicked()
-                        && let Some(exe) = self.engine_exe()
-                    {
-                        self.note = None;
-                        // A copy of every save first (the newest 10 are kept): a session that goes wrong cannot cost one.
-                        if self.cfg.backup_saves
-                            && let Err(e) = saves::backup(&config::saves_dir())
-                        {
-                            self.save_note = Some((true, format!("The save backup before Play failed: {e}")));
-                        }
-                        let preload = self.cfg.engine == Engine::NvidiaRt && std::mem::take(&mut self.rt_preload);
-                        if preload && self.cfg.rt.shader_gen < SHADER_GEN {
-                            self.cfg.rt.shader_gen = SHADER_GEN;
-                            self.cfg.save();
-                        }
-                        // (Not while a preload runs: its progress is shown here.)
-                        if self.cfg.minimize_while_playing && !preload {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                            self.minimized_for_game = true;
-                        }
-                        let refresh = if self.cfg.engine == Engine::NvidiaRt { preload } else { !setup_done };
-                        self.job = Some((JobKind::Play, jobs::play(exe, self.cfg.clone(), self.hw.clone(), refresh, self.cfg.report_screenshots && self.cfg.reports != Some(false))));
-                    }
-                });
-
-                if let Some((kind, job)) = &self.job {
-                    let st = job.status.lock().unwrap();
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(&st.step).strong());
-                    if st.progress >= 0.0 {
-                        ui.add(egui::ProgressBar::new(st.progress).show_percentage());
-                    } else {
-                        ui.add(egui::Spinner::new());
-                    }
-                    ui.label(RichText::new(&st.detail).small());
-                    drop(st);
-                    let label = match kind {
-                        JobKind::Play => "Stop the game",
-                        JobKind::Setup => "Cancel setup",
-                        JobKind::Dlss | JobKind::Fsr => "Cancel the download",
-                    };
-                    if ui.button(label).clicked() {
-                        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-                let mut tdr_result = None;
-                if let Some((bad, text)) = &self.note {
-                    ui.add_space(6.0);
-                    if *bad {
-                        ui.colored_label(Color32::from_rgb(220, 80, 70), text);
-                    } else {
-                        ui.label(text);
-                    }
-                    if text.contains(LOST_DEVICE_HELP)
-                        && hardware::tdr_delay().is_none_or(|d| d < 10)
-                        && ui.button("Give the graphics card 10 s before Windows resets it (asks for administrator rights; restart after)").clicked()
-                    {
-                        tdr_result = Some(match hardware::set_tdr_delay_10() {
-                            Ok(()) => (false, "TdrDelay is 10 s now. Restart Windows for it to take effect.".to_owned()),
-                            Err(e) => (true, format!("TdrDelay: {e}")),
-                        });
-                    }
-                }
-                if tdr_result.is_some() {
-                    self.note = tdr_result;
-                }
-
-                ui.add_space(12.0);
-                self.ui_saves(ui);
-                self.ui_tools(ui);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Open logs folder").clicked() {
-                        let _ = std::fs::create_dir_all(config::logs_dir());
-                        let _ = std::process::Command::new("explorer").arg(config::logs_dir()).spawn();
-                    }
-                    if ui.add_enabled(!matches!(self.update, UpdateState::Checking(_) | UpdateState::Installing(_)), egui::Button::new("Check for updates")).clicked() {
-                        self.start_update_check();
-                    }
-                    ui.hyperlink_to("Project page", format!("https://github.com/{}", update::REPO));
-                });
-                ui.label(RichText::new(format!("Caches and saves: {}", config::home().display())).small().weak());
             });
         });
     }
 }
+
+/// The launcher's pages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Play,
+    Graphics,
+    Controls,
+    Saves,
+    Tools,
+    Pc,
+}
+
+impl Tab {
+    const ALL: [Tab; 6] = [Tab::Play, Tab::Graphics, Tab::Controls, Tab::Saves, Tab::Tools, Tab::Pc];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Play => "  Play  ",
+            Tab::Graphics => "  Graphics  ",
+            Tab::Controls => "  Controls & mods  ",
+            Tab::Saves => "  Saves  ",
+            Tab::Tools => "  Tools  ",
+            Tab::Pc => "  Your PC  ",
+        }
+    }
+}
+
+/// The launcher's colours and spacing.
+mod theme {
+    use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
+
+    pub const ACCENT: Color32 = Color32::from_rgb(236, 72, 153);
+    pub const ACCENT_DARK: Color32 = Color32::from_rgb(157, 36, 103);
+    pub const TEAL: Color32 = Color32::from_rgb(45, 212, 191);
+    pub const BACKGROUND: Color32 = Color32::from_rgb(22, 22, 30);
+    pub const HEADER: Color32 = Color32::from_rgb(15, 15, 21);
+    pub const CARD: Color32 = Color32::from_rgb(32, 32, 44);
+    pub const TEXT_DIM: Color32 = Color32::from_rgb(150, 150, 170);
+    pub const BAD: Color32 = Color32::from_rgb(239, 90, 80);
+    pub const WARN: Color32 = Color32::from_rgb(232, 176, 60);
+    pub const GOOD: Color32 = Color32::from_rgb(80, 200, 120);
+
+    pub fn apply(ctx: &egui::Context) {
+        ctx.set_visuals(egui::Visuals::dark());
+        ctx.all_styles_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+            style.spacing.interact_size.y = 24.0;
+            style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
+            style.text_styles.insert(TextStyle::Button, FontId::proportional(14.0));
+            style.text_styles.insert(TextStyle::Heading, FontId::proportional(20.0));
+            style.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
+            let v = &mut style.visuals;
+            v.panel_fill = BACKGROUND;
+            v.window_fill = CARD;
+            v.extreme_bg_color = HEADER;
+            v.hyperlink_color = TEAL;
+            v.selection.bg_fill = ACCENT_DARK;
+            v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+            v.window_corner_radius = CornerRadius::same(10);
+            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
+                w.corner_radius = CornerRadius::same(6);
+            }
+            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(58, 52, 72);
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+            v.widgets.active.weak_bg_fill = ACCENT_DARK;
+        });
+    }
+
+    /// A rounded panel around a group of settings, with its title.
+    pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new(title).size(16.0).strong().color(Color32::WHITE));
+                ui.add_space(4.0);
+                add(ui)
+            })
+            .inner
+    }
+}
+
+impl App {
+    /// A page of settings: greyed out while a job runs, saved when one changes.
+    fn ui_settings(&mut self, ui: &mut egui::Ui, page: fn(&mut Self, &mut egui::Ui) -> bool) {
+        let busy = self.busy();
+        if busy {
+            ui.label(RichText::new("Settings are locked while the game or a download runs.").color(theme::WARN));
+        }
+        let changed = ui.add_enabled_ui(!busy, |ui| page(self, ui)).inner;
+        if changed {
+            self.cfg.save();
+        }
+    }
+
+    /// The Play page: the folder, the layer, what will run, the warnings and the Play button.
+    fn ui_play(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let busy = self.busy();
+        theme::card(ui, "Game", |ui| {
+            ui.horizontal(|ui| {
+                match &self.cfg.game_dir {
+                    Some(p) => ui.label(RichText::new(format!("✔ {}", p.display())).color(theme::GOOD)),
+                    None => ui.label(RichText::new("✖ No game folder chosen yet").color(theme::BAD)),
+                };
+                if ui.add_enabled(!busy, egui::Button::new(if self.cfg.game_dir.is_some() { "Change..." } else { "Choose..." })).clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_title("The folder with game_scarlett_master.exe").pick_folder()
+                {
+                    match game::check_game_dir(&dir) {
+                        Ok(()) => {
+                            self.cfg.game_dir = Some(dir);
+                            self.cfg.save();
+                            self.note = None;
+                        }
+                        Err(e) => self.note = Some((true, e)),
+                    }
+                }
+            });
+            let mut changed = false;
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Layer:");
+                    let rt_there = self.rt_exe.is_some();
+                    let r = ui
+                        .add_enabled(rt_there, egui::RadioButton::new(self.cfg.engine == Engine::NvidiaRt, "NVIDIA-RT (recommended)"))
+                        .on_hover_text("A faster frame pipeline, DLSS, frame generation up to 6x, Reflex, HDR10, 21:9 and 32:9. F1 in the game is its settings menu, F3 its stats. No setup: the first session translates as it goes.")
+                        .on_disabled_hover_text("victory-rt\\victory.exe is not in this folder");
+                    if r.clicked() && self.cfg.engine != Engine::NvidiaRt {
+                        self.cfg.engine = Engine::NvidiaRt;
+                        changed = true;
+                    }
+                    changed |= ui
+                        .radio_value(&mut self.cfg.engine, Engine::Scarlett, "Scarlett")
+                        .on_hover_text("Op-lite/victory-scarlett with this project's fixes: records the opening so faces and scenes come out right. Slower on NVIDIA cards; the one for AMD cards")
+                        .changed();
+                });
+            });
+            if changed {
+                self.cfg.save();
+            }
+            if self.cfg.engine == Engine::NvidiaRt {
+                let rt = &self.cfg.rt;
+                let fg = if rt.framegen > 1 { format!("frame generation {}x", rt.framegen) } else { "no frame generation".into() };
+                let console = if rt.series_s { "Series S" } else { "Series X" };
+                let controls = if rt.native_mouse { "keyboard & mouse" } else { "controller" };
+                ui.label(
+                    RichText::new(format!("{} · {} · DLSS {} · {} · {}", console, rt.res, rt.dlss, fg, controls)).color(theme::TEXT_DIM),
+                )
+                .on_hover_text("Change these on the Graphics and Controls & mods pages");
+            }
+        });
+        ui.add_space(8.0);
+
+        // Everything that stops or spoils a session, in one place.
+        let mut warnings: Vec<(bool, String)> = self.hw.findings().into_iter().map(|f| (f.blocking, f.text)).collect();
+        if self.engine_exe().is_none() {
+            warnings.push((
+                true,
+                format!(
+                    "victory.exe was not found next to the launcher (expected in the '{}' folder). Re-extract the release zip.",
+                    if self.cfg.engine == Engine::Scarlett { "victory" } else { "victory-rt" }
+                ),
+            ));
+        }
+        if self.cfg.engine == Engine::NvidiaRt {
+            let heavy = rt::too_heavy_for(&self.cfg.rt, self.hw.vram_gb);
+            if !heavy.is_empty() {
+                warnings.push((false, format!("{:.0} GB of video memory is not enough for: {}. See the Graphics page.", self.hw.vram_gb, heavy.join(", "))));
+            }
+        }
+        if self.job.is_none() {
+            let (free_ram, free_commit) = hardware::free_now();
+            if let Some((bad, text)) = hardware::memory_advice(free_ram, free_commit) {
+                warnings.push((bad, text));
+            }
+            // Keep the figure current while the window is open.
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        }
+        for (bad, text) in &warnings {
+            ui.colored_label(if *bad { theme::BAD } else { theme::WARN }, format!("{} {text}", if *bad { "✖" } else { "⚠" }));
+        }
+        if self.cfg.engine == Engine::NvidiaRt && !rt::has_dlss() {
+            ui.colored_label(theme::WARN, "⚠ NVIDIA's DLSS and frame generation files are not on this PC yet: without them the game uses its own upscaling and no frame generation.");
+            if ui
+                .add_enabled(!busy && self.rt_exe.is_some(), egui::Button::new("Download them from NVIDIA's GitHub (about 70 MB, once)"))
+                .on_hover_text("NVIDIA's own files under NVIDIA's licences, from github.com/NVIDIA-RTX/Streamline, into %LOCALAPPDATA%\\victory\\nvidia-sdk. Not part of this project.")
+                .clicked()
+                && let Some(exe) = self.rt_exe.clone()
+            {
+                self.note = None;
+                self.job = Some((JobKind::Dlss, jobs::get_dlss(exe)));
+            }
+        }
+        // AMD FSR 3 frame generation: what a card without DLSS frame generation has (or what was asked for).
+        let wants_fsr = self.cfg.rt.fg_type == "fsr" || (self.cfg.rt.fg_type == "auto" && !fsr::dlss_framegen_card(&self.hw.gpu));
+        if self.cfg.engine == Engine::NvidiaRt && wants_fsr && self.cfg.rt.framegen != 1 && !fsr::ready() {
+            ui.colored_label(theme::WARN, "⚠ Frame generation on this card is AMD FSR 3's (2x), and its files are not on this PC yet.");
+            if ui
+                .add_enabled(!busy, egui::Button::new("Download them from AMD's GitHub (about 30 MB, once)"))
+                .on_hover_text("AMD's signed FidelityFX DLLs (SDK v2.4.0, checked against their SHA-256) and AMD's licence, into %LOCALAPPDATA%\\victory-scarlett-play\\fidelityfx. Not part of this project.")
+                .clicked()
+            {
+                self.note = None;
+                self.job = Some((JobKind::Fsr, jobs::get_fsr()));
+            }
+        }
+        if warnings.is_empty() && self.job.is_none() {
+            let (free_ram, _) = hardware::free_now();
+            ui.label(RichText::new(format!("✔ Ready. {free_ram:.0} GB of RAM free.")).color(theme::GOOD));
+        }
+        ui.add_space(8.0);
+
+        let setup_done = self.setup_done();
+        if !setup_done {
+            theme::card(ui, "First-run setup", |ui| {
+                if jobs::recorded(&self.cfg) {
+                    ui.label("New build or settings: the game's shaders are translated again and the recorded graphics compiled ahead. About 6 minutes. (Play does this by itself too.)");
+                    ui.checkbox(&mut self.record_opening, "Also record the opening again (not needed after an update; about 9 minutes more)");
+                } else {
+                    // No recording for this lighting yet (first run, or ray tracing switched on): record it.
+                    self.record_opening = true;
+                    ui.label("Setup translates the game's shaders, plays the opening by itself in a black window to record the graphics it needs (nothing is shown, so the story isn't spoiled - don't touch it), and compiles them ahead, so faces, skin and the first scenes come out right. About 15 minutes, once.");
+                    ui.checkbox(&mut self.record_opening, "Include the opening recording (recommended; uses a separate, temporary save)");
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if self.cfg.engine == Engine::NvidiaRt && self.job.is_none() {
+            ui.checkbox(&mut self.rt_preload, "Build all shaders before the game starts, this time")
+                .on_hover_text("A few minutes once, then no stutter from new shaders (the launcher shows the time left). Run it again after an update or a new graphics driver. Stopped, it goes on where it was next time.");
+        }
+
+        let ready = self.cfg.game_dir.is_some() && self.engine_exe().is_some() && !self.blocking();
+        let can = ready && !busy;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let play = egui::Button::new(RichText::new("▶   PLAY").size(24.0).strong().color(Color32::WHITE))
+                .fill(if can { theme::ACCENT } else { theme::CARD })
+                .min_size(egui::vec2(240.0, 56.0))
+                .corner_radius(egui::CornerRadius::same(12));
+            let r = ui.add_enabled(can, play);
+            let r = if setup_done {
+                r
+            } else if jobs::recorded(&self.cfg) {
+                r.on_hover_text("New build or settings: Play first brings the shaders and recorded graphics up to date (a few minutes), then starts the game")
+            } else {
+                r.on_hover_text("Setup not done: the first session will have missing faces and pop-in (run the first-run setup first)")
+            };
+            if r.clicked()
+                && let Some(exe) = self.engine_exe()
+            {
+                self.note = None;
+                // A copy of every save first (the newest 10 are kept): a session that goes wrong cannot cost one.
+                if self.cfg.backup_saves
+                    && let Err(e) = saves::backup(&config::saves_dir())
+                {
+                    self.save_note = Some((true, format!("The save backup before Play failed: {e}")));
+                }
+                let preload = self.cfg.engine == Engine::NvidiaRt && std::mem::take(&mut self.rt_preload);
+                if preload && self.cfg.rt.shader_gen < SHADER_GEN {
+                    self.cfg.rt.shader_gen = SHADER_GEN;
+                    self.cfg.save();
+                }
+                // (Not while a preload runs: its progress is shown here.)
+                if self.cfg.minimize_while_playing && !preload {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    self.minimized_for_game = true;
+                }
+                let refresh = if self.cfg.engine == Engine::NvidiaRt { preload } else { !setup_done };
+                self.job = Some((JobKind::Play, jobs::play(exe, self.cfg.clone(), self.hw.clone(), refresh, self.cfg.report_screenshots && self.cfg.reports != Some(false))));
+            }
+            if self.cfg.engine == Engine::Scarlett
+                && ui.add_enabled(can, egui::Button::new(if setup_done { "Run setup again" } else { "Run first-run setup" }).min_size(egui::vec2(0.0, 56.0))).clicked()
+                && let Some(exe) = self.exe.clone()
+            {
+                self.note = None;
+                self.job = Some((JobKind::Setup, jobs::setup(exe, self.cfg.clone(), self.hw.clone(), self.record_opening)));
+            }
+        });
+
+        if let Some((kind, job)) = &self.job {
+            ui.add_space(8.0);
+            theme::card(ui, "Running", |ui| {
+                let st = job.status.lock().unwrap();
+                ui.label(RichText::new(&st.step).strong());
+                if st.progress >= 0.0 {
+                    ui.add(egui::ProgressBar::new(st.progress).show_percentage().fill(theme::ACCENT_DARK));
+                } else {
+                    ui.add(egui::Spinner::new().color(theme::ACCENT));
+                }
+                ui.label(RichText::new(&st.detail).small());
+                drop(st);
+                let label = match kind {
+                    JobKind::Play => "Stop the game",
+                    JobKind::Setup => "Cancel setup",
+                    JobKind::Dlss | JobKind::Fsr => "Cancel the download",
+                };
+                if ui.button(label).clicked() {
+                    job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+        let mut tdr_result = None;
+        if let Some((bad, text)) = &self.note {
+            ui.add_space(8.0);
+            if *bad {
+                ui.colored_label(theme::BAD, text);
+            } else {
+                ui.label(text);
+            }
+            if text.contains(LOST_DEVICE_HELP)
+                && hardware::tdr_delay().is_none_or(|d| d < 10)
+                && ui.button("Give the graphics card 10 s before Windows resets it (asks for administrator rights; restart after)").clicked()
+            {
+                tdr_result = Some(match hardware::set_tdr_delay_10() {
+                    Ok(()) => (false, "TdrDelay is 10 s now. Restart Windows for it to take effect.".to_owned()),
+                    Err(e) => (true, format!("TdrDelay: {e}")),
+                });
+            }
+        }
+        if tdr_result.is_some() {
+            self.note = tdr_result;
+        }
+    }
+
+    /// The Graphics page.
+    fn ui_graphics(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        if self.cfg.engine == Engine::NvidiaRt {
+            theme::card(ui, "Preset", |ui| changed |= ui_preset(ui, &mut self.cfg.rt, &self.hw));
+            ui.add_space(8.0);
+            theme::card(ui, "Picture", |ui| {
+                changed |= ui_rt(ui, &mut self.cfg.rt, self.hw.vendor == hardware::Vendor::Nvidia, &self.hw.gpu, self.hw.vram_gb);
+            });
+            ui.add_space(8.0);
+            theme::card(ui, "Streaming", |ui| {
+                changed |= ui
+                    .checkbox(&mut self.cfg.rt.scarlett_fixes, "Scarlett's fixes (depth planes in time for tiled lighting, storage workers per CPU core)")
+                    .on_hover_text("Ported from the Scarlett build: VICTORY_PLANE_NOW and VICTORY_DSTORAGE_WORKERS=physical. Turn off to compare.")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.cfg.rt.cut_hold, "Wait at scene changes until the scene has loaded (can freeze for seconds in the open world)")
+                    .on_hover_text("At a camera cut the game waits (up to 3 s) for its reads and pipelines instead of showing black ground and missing objects")
+                    .changed();
+            });
+            return changed;
+        }
+        let auto = presets::pick(&self.hw);
+        let current = presets::chosen(&self.cfg, &self.hw);
+        theme::card(ui, "Preset", |ui| {
+            egui::ComboBox::from_label("Preset")
+                .selected_text(if self.cfg.preset.is_none() { format!("Automatic: {}", auto.label) } else { current.label.to_owned() })
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut self.cfg.preset, None, format!("Automatic: {}", auto.label)).changed();
+                    for p in presets::ALL {
+                        changed |= ui
+                            .selectable_value(&mut self.cfg.preset, Some(p.name.to_owned()), format!("{}{}", p.label, if p.tested { "" } else { " (untested)" }))
+                            .changed();
+                    }
+                });
+            ui.label(RichText::new(current.about).small().color(theme::TEXT_DIM));
+        });
+        ui.add_space(8.0);
+        theme::card(ui, "Picture", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Lighting:");
+                changed |= ui.radio_value(&mut self.cfg.lighting, Lighting::Fast, "Standard").on_hover_text("The game's lighting without ray tracing (recommended)").changed();
+                changed |= ui.radio_value(&mut self.cfg.lighting, Lighting::Balanced, "Brighter shadows").on_hover_text("Adds a fill light where shadows come out too dark: same speed, an approximation").changed();
+                changed |= ui.radio_value(&mut self.cfg.lighting, Lighting::RayTraced, "Ray traced").on_hover_text("The game's own ray tracing: right lighting, much slower").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Render scale:");
+                changed |= ui.radio_value(&mut self.cfg.render_scale, 1.0, "Full").changed();
+                changed |= ui.radio_value(&mut self.cfg.render_scale, 0.75, "75%").on_hover_text("Less work for the graphics card, a little softer").changed();
+                changed |= ui.radio_value(&mut self.cfg.render_scale, 0.5, "50%").on_hover_text("Much less work for the graphics card, softer; helps weaker cards, not a slow CPU").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Console mode:");
+                let preset_console = current.console;
+                changed |= ui
+                    .radio_value(&mut self.cfg.console, None, format!("Automatic ({})", if preset_console == "series-s" { "Series S" } else { "Series X" }))
+                    .changed();
+                changed |= ui.radio_value(&mut self.cfg.console, Some("series-x".into()), "Series X").on_hover_text("Full resolution (the game renders at 1440p and upscales)").changed();
+                changed |= ui
+                    .radio_value(&mut self.cfg.console, Some("series-s".into()), "Series S")
+                    .on_hover_text("Lower resolution and smaller memory budgets: easier on the graphics card and VRAM; does little for a slow CPU")
+                    .changed();
+            });
+            changed |= ui
+                .checkbox(&mut self.cfg.cut_hold, "Hold the picture at scene changes until the scene has loaded")
+                .on_hover_text("After a camera cut the last picture stays up to 0.8 s while the new scene streams in, instead of showing black ground and missing textures")
+                .changed();
+            changed |= ui.checkbox(&mut self.cfg.hooks, "Faster memory hooks (10-15 ms a frame less; a few small textures may flicker)").changed();
+        });
+        changed
+    }
+
+    /// The Controls & mods page.
+    fn ui_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        if self.cfg.engine == Engine::NvidiaRt {
+            theme::card(ui, "Controls", |ui| {
+                // One choice for the controls: keyboard and mouse sets its keys, the mouse and the
+                // prompts together (three separate boxes did not agree with each other).
+                let mut keyboard = self.cfg.rt.native_mouse;
+                changed |= ui.radio_value(&mut keyboard, false, "Controller").changed();
+                changed |= ui.radio_value(&mut keyboard, true, "Keyboard & mouse (GTA V PC keys)").changed();
+                self.cfg.rt.native_mouse = keyboard;
+                self.cfg.rt.keyboard_icons = keyboard;
+                self.cfg.kbm = keyboard;
+                if keyboard {
+                    ui.add_space(4.0);
+                    egui::Grid::new("keys").num_columns(2).spacing([24.0, 3.0]).show(ui, |ui| {
+                        for (keys, what) in KEYS {
+                            ui.label(RichText::new(*keys).strong().color(theme::TEAL));
+                            ui.label(*what);
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(
+                        RichText::new("The game's prompts show these keys. Change them in bindings.ini in %LOCALAPPDATA%/victory; [ and ] change the mouse speed in the game.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open bindings.ini").clicked() {
+                            let file = config::engine_home().join("bindings.ini");
+                            if file.is_file() {
+                                let _ = std::process::Command::new("notepad").arg(file).spawn();
+                            } else {
+                                self.note = Some((false, "bindings.ini is written at the first start with keyboard & mouse.".into()));
+                            }
+                        }
+                    });
+                    changed |= ui
+                        .checkbox(&mut self.cfg.rt.mouse_1to1, "1:1 mouse aiming (experimental: if the camera does not turn, untick it)")
+                        .on_hover_text("The mouse goes straight into the game's own aiming. Off, the mouse drives the camera like a stick: always works, a little less direct.")
+                        .changed();
+                }
+            });
+            ui.add_space(8.0);
+            theme::card(ui, "Mods", |ui| {
+                changed |= ui
+                    .checkbox(&mut self.cfg.rt.mod_menu, "Mod menu (Insert opens it): teleport, vehicles, god mode, weather... (offline)")
+                    .on_hover_text("The Swave mod menu (from VIctory-TUFF): an overlay over the game window. Insert opens and closes it; arrow keys, Enter and Backspace work it. F8 saves where you stand to %LOCALAPPDATA%/victory/test-spots.txt.")
+                    .changed();
+            });
+            return changed;
+        }
+        theme::card(ui, "Controls", |ui| {
+            changed |= ui
+                .checkbox(&mut self.cfg.kbm, "Mouse & keyboard (GTA PC layout - press F2 or ~ in game to lock the mouse for looking, Esc to free it)")
+                .on_hover_text("W A S D move, mouse looks, left/right click shoot/aim, Shift sprint, Space jump, F enter vehicle, R reload, Tab weapon wheel, Q cover, E interact, Ctrl crouch, C look back, V camera, P pause, M phone. An Xbox controller works at the same time.")
+                .changed();
+            if self.cfg.kbm {
+                ui.horizontal(|ui| {
+                    ui.label("Mouse sensitivity:");
+                    changed |= ui.add(egui::Slider::new(&mut self.cfg.mouse_sensitivity, 0.25..=3.0).step_by(0.05)).changed();
+                    changed |= ui.checkbox(&mut self.cfg.mouse_invert_y, "Invert Y").changed();
+                });
+            }
+        });
+        changed
+    }
+
+    /// The launcher's own options (Tools page).
+    fn ui_launcher_options(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        theme::card(ui, "Launcher", |ui| {
+            changed |= ui.checkbox(&mut self.cfg.minimize_while_playing, "Minimise the launcher while the game runs").changed();
+            changed |= ui.checkbox(&mut self.cfg.check_updates, "Check for updates at start").changed();
+            if report::available() {
+                let mut on = self.cfg.reports != Some(false);
+                if ui.checkbox(&mut on, "Send a report after each session (hardware, fps, crash logs)").changed() {
+                    self.cfg.reports = Some(on);
+                    changed = true;
+                }
+                if on {
+                    changed |= ui.checkbox(&mut self.cfg.report_screenshots, "   with up to 4 small screenshots").changed();
+                }
+            }
+        });
+        changed
+    }
+
+    /// The Your PC page.
+    fn ui_pc(&mut self, ui: &mut egui::Ui) {
+        let hw = &self.hw;
+        theme::card(ui, "Your PC", |ui| {
+            egui::Grid::new("hw").num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
+                for (what, value) in [
+                    ("CPU", format!("{} ({} threads, AVX2 {})", hw.cpu, hw.threads, if hw.avx2 { "yes" } else { "NO" })),
+                    ("GPU", format!("{} - {:.0} GB, driver {}", hw.gpu, hw.vram_gb, hw.driver)),
+                    ("Memory", format!("{:.0} GB RAM ({:.1} free), RAM + page file {:.0} GB", hw.ram_gb, hw.free_ram_gb, hw.commit_limit_gb)),
+                    ("Windows", hw.windows.clone()),
+                ] {
+                    ui.label(RichText::new(what).color(theme::TEXT_DIM));
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+        });
+        let findings = self.hw.findings();
+        if !findings.is_empty() {
+            ui.add_space(8.0);
+            for f in findings {
+                ui.colored_label(if f.blocking { theme::BAD } else { theme::WARN }, format!("{} {}", if f.blocking { "✖" } else { "⚠" }, f.text));
+            }
+        }
+    }
+}
+
+/// The keyboard & mouse layout the engine ships (its `bindings.ini`), for the Controls page.
+const KEYS: &[(&str, &str)] = &[
+    ("W A S D", "Move"),
+    ("Mouse", "Look"),
+    ("Right / left click", "Aim / shoot"),
+    ("Shift", "Sprint"),
+    ("Space", "Jump"),
+    ("F", "Enter or leave a vehicle"),
+    ("E", "Interact"),
+    ("R", "Reload"),
+    ("Tab", "Weapon wheel"),
+    ("Q", "Cover"),
+    ("Ctrl", "Crouch"),
+    ("C", "Look behind"),
+    ("V", "Camera view"),
+    ("Esc / P", "Pause and map"),
+    ("Arrow keys", "Phone"),
+];
 
 /// Appended to the note after a session that lost the graphics card (Kemerd/VIctory-NVIDIA-RT's advice).
 const LOST_DEVICE_HELP: &str = "\nThe graphics card stopped answering. These layers push the card harder and longer than most games: take off any GPU overclock or undervolt (MSI Afterburner, the NVIDIA app's auto-tune) and test at stock clocks; and give Windows more time before it resets the card (the button below sets TdrDelay to 10 s).";
@@ -994,7 +1223,7 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 impl App {
     /// Verify game files; storage (cache sizes, clearing a cache).
     fn ui_tools(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Tools").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new("Tools").default_open(true).show(ui, |ui| {
             let busy = self.busy();
             ui.horizontal(|ui| {
                 let running = self.verify.as_ref().is_some_and(|v| v.lock().unwrap().is_none());
@@ -1073,7 +1302,7 @@ impl App {
 impl App {
     /// Saves: what there is, backup, export, import from other builds.
     fn ui_saves(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Saves").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new("Saves").default_open(true).show(ui, |ui| {
             let busy = self.busy();
             if busy {
                 ui.label(RichText::new("While the game runs, saves are only shown: import and export after it has closed.").small().weak());

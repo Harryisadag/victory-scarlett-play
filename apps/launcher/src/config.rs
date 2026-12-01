@@ -206,6 +206,11 @@ impl Default for Config {
     }
 }
 
+/// `%LOCALAPPDATA%\victory`: the NVIDIA-RT engine's own folder (its F1 settings, `bindings.ini`).
+pub fn engine_home() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("victory")
+}
+
 /// `%LOCALAPPDATA%\victory-scarlett-play`: settings, caches, saves, logs.
 pub fn home() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
