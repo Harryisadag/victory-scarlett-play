@@ -974,6 +974,22 @@ pub fn handle_job(base: usize, job: Job) {
                 st.features &= !feat.bit();
                 if feat == Feature::Noclip {
                     st.noclip_pos = None;
+                    // The body noclip held still is let go: ragdoll back (unless No ragdoll is on)
+                    // and a small fall to wake its physics; held at zero speed it stayed frozen.
+                    let no_ragdoll = has_feat(st.features, Feature::NoRagdoll);
+                    if let Some(ped) = ped_ptr(base) {
+                        let ent = cur_veh(base).unwrap_or(ped);
+                        if let Some(col) = entity_collider(ent) {
+                            poke(col + 0x80, [0.0f32, 0.0, -1.0, 0.0]);
+                        }
+                        if !no_ragdoll {
+                            // SAFETY: SET_PED_CAN_RAGDOLL (ped, can_ragdoll), as the trainer calls it.
+                            unsafe {
+                                let set_rag: extern "C" fn(usize, u32) = std::mem::transmute(base + SET_PED_CAN_RAGDOLL);
+                                set_rag(ped, 1);
+                            }
+                        }
+                    }
                 }
             }
             drop(st);
@@ -987,6 +1003,14 @@ pub fn handle_job(base: usize, job: Job) {
         Job::ApplySavedPerson(idx) => apply_saved_person(base, idx),
         Job::BackToYourself => back_to_yourself(base),
         Job::TeleportWaypoint => teleport_waypoint(base),
+        Job::TeleportTo(to) => {
+            if let Some(veh) = cur_veh(base) {
+                set_entity_pos(veh, to);
+            }
+            if let Some(ped) = ped_ptr(base) {
+                set_entity_pos(ped, to);
+            }
+        }
         Job::SpawnVehicleHash(hash) => unsafe {
             let spawn: extern "C" fn(u64) = std::mem::transmute(base + SPAWN_VEHICLE);
             spawn(hash);

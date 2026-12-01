@@ -178,7 +178,13 @@ static PAGES: [Page; 11] = [
     Page {
         title: "WORLD",
         items: &[
-            item("Teleport to waypoint", Act::Command("tp waypoint"), "Teleports you (and your vehicle) to the map waypoint."),
+            item("Teleport: Vice City beach", Act::Command("tp 2147.05 -10.74 6"), "Drops you on Vice City beach (you fall a few metres)."),
+            item("Teleport: saved spot 1", Act::Command("tp spot 1"), "The first place you saved with F8."),
+            item("Teleport: saved spot 2", Act::Command("tp spot 2"), "The second place you saved with F8."),
+            item("Teleport: saved spot 3", Act::Command("tp spot 3"), "The third place you saved with F8."),
+            item("Teleport: saved spot 4", Act::Command("tp spot 4"), "The fourth place you saved with F8."),
+            item("Teleport: saved spot 5", Act::Command("tp spot 5"), "The fifth place you saved with F8."),
+            item("Teleport to waypoint (may not find it)", Act::Command("tp waypoint"), "Teleports you to the map waypoint, if the game's marker table shows it on this build."),
             item("Time: morning", Act::Command("time 7 0"), "Sets the clock to 07:00."),
             item("Time: noon", Act::Command("time 12 0"), "Sets the clock to 12:00."),
             item("Time: evening", Act::Command("time 19 0"), "Sets the clock to 19:00."),

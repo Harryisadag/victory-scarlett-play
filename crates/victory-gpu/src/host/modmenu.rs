@@ -149,6 +149,8 @@ pub enum Job {
     BackToYourself,
     /// Teleports the player (or active vehicle) to the map waypoint.
     TeleportWaypoint,
+    /// Teleports the player (and the vehicle they are in) to this place (x, y, z).
+    TeleportTo([f32; 3]),
     /// Spawns any vehicle by its 64-bit model hash.
     SpawnVehicleHash(u64),
     /// Repairs and cleans the current vehicle.
@@ -467,6 +469,31 @@ pub(crate) fn answer(line: &str) -> String {
         (Some("tp"), Some("waypoint"), None) => {
             ask(&[Job::TeleportWaypoint]);
             "ok teleporting to waypoint".to_owned()
+        }
+        // A place saved with F8 (`%LOCALAPPDATA%ictory	est-spots.txt`, one `x,y,z` a line), 1 the first.
+        (Some("tp"), Some("spot"), Some(n)) => {
+            let spot = n.parse::<usize>().ok().and_then(|n| {
+                let file = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("victory").join("test-spots.txt");
+                let text = std::fs::read_to_string(file).ok()?;
+                let line = text.lines().filter(|l| !l.trim().is_empty()).nth(n.checked_sub(1)?)?.to_owned();
+                let v: Vec<f32> = line.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                (v.len() == 3).then(|| [v[0], v[1], v[2]])
+            });
+            match spot {
+                Some(at) => {
+                    ask(&[Job::TeleportTo(at)]);
+                    format!("ok teleporting to spot {n}")
+                }
+                None => format!("err no saved spot {n}: press F8 where you stand to save one"),
+            }
+        }
+        (Some("tp"), Some(x), Some(_)) if x.parse::<f32>().is_ok() => {
+            let v: Vec<f32> = line.split_whitespace().skip(1).filter_map(|p| p.parse().ok()).collect();
+            if v.len() != 3 {
+                return "err tp <x> <y> <z>".to_owned();
+            }
+            ask(&[Job::TeleportTo([v[0], v[1], v[2]])]);
+            "ok teleporting".to_owned()
         }
         (Some("veh"), Some("spawn"), Some(hex)) => {
             let hex = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X")).unwrap_or(hex);
