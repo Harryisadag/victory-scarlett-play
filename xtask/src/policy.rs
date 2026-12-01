@@ -27,6 +27,8 @@ const ALLOWED_NAMES: &[&str] = &[
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    // Our default key bindings for mouse and keyboard play (text written by us).
+    "bindings.ini",
 ];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
