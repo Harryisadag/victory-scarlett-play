@@ -145,6 +145,10 @@ struct App {
     save_note: Option<(bool, String)>,
     /// The page shown.
     tab: Tab,
+    /// `--screenshots <folder>`: a picture of each page saved there, then the launcher closes (checking the look
+    /// without a screen capture, which a locked or idle PC does not give for this window). The folder, the page
+    /// being taken, frames drawn on it, and whether its picture was asked for.
+    shots: Option<(std::path::PathBuf, usize, u32, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -176,6 +180,10 @@ impl App {
             save_pick: None,
             save_note: None,
             tab: Tab::Play,
+            shots: {
+                let args: Vec<String> = std::env::args().collect();
+                args.iter().position(|a| a == "--screenshots").and_then(|i| args.get(i + 1)).map(|d| (std::path::PathBuf::from(d), 0, 0, false))
+            },
             cfg,
         };
         // An engine whose shader translator changed (`SHADER_GEN`): every shader is made again, so the next Play builds
@@ -402,6 +410,7 @@ Crash files (in the logs folder): {}", crashes.iter().filter_map(|p| p.file_name
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.take_screenshots(ctx);
         if self.minimized_for_game && !matches!(self.job, Some((JobKind::Play, _))) {
             self.minimized_for_game = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -474,6 +483,72 @@ impl eframe::App for App {
                 }
             });
         });
+    }
+}
+
+impl App {
+    /// `--screenshots`: each page drawn for a few frames, its picture saved as `<page>.bmp`, then the next.
+    fn take_screenshots(&mut self, ctx: &egui::Context) {
+        let Some((dir, page, frames, asked)) = &mut self.shots else { return };
+        let images: Vec<std::sync::Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.raw.events.iter().filter_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }).collect()
+        });
+        for image in images {
+            let name = Tab::ALL[*page].label().trim().replace([' ', '&'], "");
+            let _ = std::fs::create_dir_all(&*dir);
+            let _ = std::fs::write(dir.join(format!("{}-{name}.bmp", *page + 1)), bmp(&image));
+            *page += 1;
+            *frames = 0;
+            *asked = false;
+        }
+        if *page >= Tab::ALL.len() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.tab = Tab::ALL[*page];
+        *frames += 1;
+        if *frames >= 4 && !*asked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            *asked = true;
+        }
+        ctx.request_repaint();
+    }
+}
+
+/// `image` as a 24-bit BMP file.
+fn bmp(image: &egui::ColorImage) -> Vec<u8> {
+    let [w, h] = image.size;
+    let row = (w * 3).next_multiple_of(4);
+    let size = 54 + row * h;
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let c = image.pixels[y * w + x];
+            out.extend_from_slice(&[c.b(), c.g(), c.r()]);
+        }
+        out.resize(out.len() + row - w * 3, 0);
+    }
+    out
+}
+
+/// How a resolution setting reads.
+fn res_label(res: &str) -> String {
+    match res {
+        "1440" => "2560x1440".to_owned(),
+        "1080to1440" => "1920x1080 upscaled to 1440".to_owned(),
+        "4k" => "3840x2160".to_owned(),
+        "wide" => "5120x1440 (32:9)".to_owned(),
+        other => other.to_owned(),
     }
 }
 
@@ -624,7 +699,7 @@ impl App {
                 let console = if rt.series_s { "Series S" } else { "Series X" };
                 let controls = if rt.native_mouse { "keyboard & mouse" } else { "controller" };
                 ui.label(
-                    RichText::new(format!("{} · {} · DLSS {} · {} · {}", console, rt.res, rt.dlss, fg, controls)).color(theme::TEXT_DIM),
+                    RichText::new(format!("{} · {} · DLSS {} · {} · {}", console, res_label(&rt.res), rt.dlss, fg, controls)).color(theme::TEXT_DIM),
                 )
                 .on_hover_text("Change these on the Graphics and Controls & mods pages");
             }
@@ -1035,13 +1110,7 @@ fn ui_rt(ui: &mut egui::Ui, rt: &mut config::RtSettings, nvidia: bool, gpu: &str
     egui::Grid::new("rt").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         ui.label("Resolution");
         egui::ComboBox::from_id_salt("rt-res")
-            .selected_text(match rt.res.as_str() {
-                "1440" => "2560x1440".to_owned(),
-                "1080to1440" => "1920x1080 upscaled to 1440".to_owned(),
-                "4k" => "3840x2160".to_owned(),
-                "wide" => "5120x1440 (32:9)".to_owned(),
-                other => other.to_owned(),
-            })
+            .selected_text(res_label(&rt.res))
             .show_ui(ui, |ui| {
                 for (v, l) in [
                     ("1440", "2560x1440"),
