@@ -1326,7 +1326,12 @@ pub fn tick(base: usize) {
         }
     }
 
-    if st.last_snapshot.elapsed() >= std::time::Duration::from_millis(750) {
+    // The menu's lists call the title's model lookups: only with the overlay
+    // attached and 60 s after the player record exists (made at once, 8 s into a start, they
+    // ended the title at its loading, 2026-11-30).
+    static SINCE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let settled = SINCE.get_or_init(Instant::now).elapsed() >= std::time::Duration::from_secs(60);
+    if settled && victory_gpu::mod_menu_attached() && st.last_snapshot.elapsed() >= std::time::Duration::from_millis(750) {
         st.last_snapshot = Instant::now();
         // (TUFF's runtime optimizer is not part of ours.)
         if st.cached_vehicles.is_empty() {

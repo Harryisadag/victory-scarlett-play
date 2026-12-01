@@ -44,6 +44,11 @@ mod cores;
 /// The Swave mod menu's command server and its jobs (GamingCommunityCC/VIctory-TUFF, GPL).
 #[cfg(windows)]
 pub use host::modmenu::{CHEATS, Feature, Job, MenuSnapshot, SET_CLOCK, take_jobs, update_snapshot};
+/// Whether the Swave mod menu's overlay is attached.
+#[cfg(windows)]
+pub fn mod_menu_attached() -> bool {
+    host::modmenu::attached()
+}
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
