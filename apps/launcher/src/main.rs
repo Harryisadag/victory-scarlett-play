@@ -92,6 +92,12 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--setup") {
         setup_cli(&args);
     }
+    // `--mute <pid>` / `--unmute <pid>`: that process's sound off or on (quiet test runs); no window.
+    if let Some(i) = args.iter().position(|a| a == "--mute" || a == "--unmute") {
+        let pid = args.get(i + 1).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+        let found = audio::set_mute(pid, args[i] == "--mute");
+        std::process::exit(if found > 0 { 0 } else { 2 });
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([760.0, 720.0]).with_min_inner_size([620.0, 520.0]),
         ..Default::default()
