@@ -1278,6 +1278,11 @@ pub(super) fn current_pad_snapshot() -> PadSnapshot {
 /// already handling them, including when a game call polls input recursively.
 fn run_cheats() {
     use victory_gpu::Job;
+    // Nothing of the menu's runs unless it is on (`VICTORY_MOD_MENU=1`).
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_MOD_MENU").is_some_and(|v| v == "1")) {
+        return;
+    }
     static RUNNING: Mutex<()> = Mutex::new(());
     let Ok(_running) = RUNNING.try_lock() else { return };
     let Some(base) = crate::runtime::main_image() else { return };

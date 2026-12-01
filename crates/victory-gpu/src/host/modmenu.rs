@@ -251,6 +251,12 @@ pub(crate) fn attached() -> bool {
 
 /// Starts the server, once (from the first title frame on).
 pub(crate) fn start() {
+    // Not while the title starts: 60 s after its first present (a menu attached
+    // at once was followed by the title stopping 3 s later, 2026-11-30).
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    if FIRST.get_or_init(std::time::Instant::now).elapsed() < std::time::Duration::from_secs(60) {
+        return;
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // Off unless asked for (`VICTORY_MOD_MENU=1`; the launcher's mod menu
