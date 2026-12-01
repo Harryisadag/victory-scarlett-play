@@ -322,6 +322,30 @@ fn live(item: &Item) -> bool {
     item.live || (item.var == "VICTORY_MENU_FRAMEGEN" && crate::streamline::framegen_live())
 }
 
+/// A live setting changed by the Swave mod menu (`host::modmenu`): its
+/// variable, and what reads it at once.
+pub(crate) fn set_live(var: &str, value: &str) {
+    // SAFETY: these variables are read with std::env::var at each use.
+    unsafe {
+        if value.is_empty() {
+            std::env::remove_var(var);
+        } else {
+            std::env::set_var(var, value);
+        }
+    }
+    match var {
+        "VICTORY_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
+        "VICTORY_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
+        "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
+        _ => {}
+    }
+}
+
+/// Whether the FPS line and the stats panel are on now.
+pub(crate) fn shown_now() -> (bool, bool) {
+    (fps_line_on().load(Ordering::Relaxed), super::panel::shown().load(Ordering::Relaxed))
+}
+
 /// Whether the frame-rate line is shown at the top while the menu is closed
 /// (`VICTORY_FPS_LINE=0`: not; the menu changes it).
 fn fps_line_on() -> &'static AtomicBool {

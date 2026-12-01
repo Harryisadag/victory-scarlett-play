@@ -9,6 +9,10 @@
 //! `xaudio2`, `xstore` stubs.
 
 #[cfg(windows)]
+#[cfg(windows)]
+mod trainer;
+#[cfg(windows)]
+mod trainer_names;
 pub mod apu;
 pub mod audio;
 pub mod bink;

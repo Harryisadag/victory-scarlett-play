@@ -987,6 +987,8 @@ extern "system" fn present(
     crate::cuthold::wait(FRAMES.load(Ordering::Relaxed) + 1);
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::copystat::present_begins();
+    #[cfg(windows)]
+    crate::host::modmenu::start();
     let called = crate::timeline::span("the title's Present");
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::title_thread();

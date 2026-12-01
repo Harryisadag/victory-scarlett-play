@@ -4560,6 +4560,7 @@ pub(crate) mod indirects;
 mod font;
 mod lean;
 mod menu;
+pub mod modmenu;
 mod panel;
 mod place;
 mod send;

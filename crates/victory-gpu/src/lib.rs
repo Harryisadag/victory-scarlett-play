@@ -41,6 +41,9 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod faultbook;
 #[cfg(windows)]
 mod cores;
+/// The Swave mod menu's command server and its jobs (GamingCommunityCC/VIctory-TUFF, GPL).
+#[cfg(windows)]
+pub use host::modmenu::{CHEATS, Feature, Job, MenuSnapshot, SET_CLOCK, take_jobs, update_snapshot};
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
