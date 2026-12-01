@@ -293,11 +293,12 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
         let mut log = config::logs_dir().join(format!("game-{stamp}.log"));
         let mut child = game::spawn_logged(cmd, log.clone(), watch.clone(), None).map_err(|e| format!("could not start the game: {e}"))?;
         // The mod menu's overlay, beside the engine (it attaches to the game by itself), ended with the game.
-        let mut menu = if rt && cfg.rt.mod_menu {
+        // (Ended however this job ends: an error return or a closed launcher left it running over the desktop.)
+        let _menu = KillOnDrop(if rt && cfg.rt.mod_menu {
             exe.parent().map(|d| d.join("SwaveModMenu.exe")).filter(|m| m.is_file()).and_then(|m| std::process::Command::new(m).spawn().ok())
         } else {
             None
-        };
+        });
         let started = Instant::now();
         // (NVIDIA-RT) The first start of a new build of the layer stays at about 14 fps for the whole session and
         // runs normally from the second start on (trustno1-coder 10862a6d): it is played 20 s after its first
@@ -421,9 +422,6 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
             );
             std::thread::sleep(Duration::from_millis(1000));
         };
-        if let Some(m) = menu.as_mut() {
-            let _ = m.kill();
-        }
         let _ = std::fs::copy(&log, config::logs_dir().join("game-last.log"));
         let minutes = started.elapsed().as_secs_f64() / 60.0;
         let watch = std::mem::take(&mut *watch.lock().unwrap());
@@ -618,5 +616,17 @@ mod preload_tests {
         assert!(super::preload_progress(&first).unwrap().0.contains("step 1 of 3"));
         let none: std::collections::VecDeque<String> = ["INFO victory_gpu::host: host D3D12 device ready".to_owned()].into_iter().collect();
         assert!(super::preload_progress(&none).is_none());
+    }
+}
+
+/// A helper process ended when this goes out of scope (the mod menu's overlay).
+struct KillOnDrop(Option<std::process::Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
