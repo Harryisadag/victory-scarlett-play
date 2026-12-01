@@ -504,6 +504,10 @@ impl eframe::App for App {
                             .on_hover_text("The game shows its own keyboard keys (W, E, Space...) wherever it shows a button. Animated hold prompts keep their icons.")
                             .changed();
                         changed |= ui
+                            .checkbox(&mut self.cfg.rt.mod_menu, "Mod menu (Insert opens it): teleport, vehicles, god mode, weather... (offline)")
+                            .on_hover_text("The Swave mod menu (from VIctory-TUFF): an overlay over the game window. Insert opens and closes it; arrow keys, Enter and Backspace work it. F8 saves where you stand to %LOCALAPPDATA%/victory/test-spots.txt.")
+                            .changed();
+                        changed |= ui
                             .checkbox(&mut self.cfg.rt.native_mouse, "Mouse & keyboard mode: native mouse aiming (controllers are not read while on)")
                             .on_hover_text("Raw mouse aiming, weapon wheel and vehicle controls with the mouse. Keys and sensitivity: bindings.ini in the engine's folder ([ and ] change the sensitivity in game, F9 frees the mouse). This mode shows Xbox buttons in prompts.")
                             .changed();

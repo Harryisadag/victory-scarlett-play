@@ -213,6 +213,12 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
     if rt.native_mouse {
         set("VICTORY_MNK", "1");
     }
+    // The Swave mod menu's command server (engine-rt, from GamingCommunityCC/VIctory-TUFF), and F8 saving
+    // where the player stands (test spots).
+    if rt.mod_menu {
+        set("VICTORY_MOD_MENU", "1");
+        set("VICTORY_POS_KEY", "1");
+    }
     // The official release's loading fix, always (as PLAY.cmd).
     set("VICTORY_PIPELINE_SAMPLER_TABLE", "1");
     // The title's own watchdog ends the process when its main thread stands 30 s (a cold shader cache's first

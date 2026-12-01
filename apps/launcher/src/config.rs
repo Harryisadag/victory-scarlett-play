@@ -83,6 +83,11 @@ pub struct RtSettings {
     /// Mouse and keyboard mode with native mouse aiming (`VICTORY_MNK=1`; trustno1 after ItsMK1/VIctory-MnK-patches):
     /// keys and sensitivity in bindings.ini; controllers are not read while it is on. Off by default.
     pub native_mouse: bool,
+    /// The Swave mod menu (GamingCommunityCC/VIctory-TUFF, GPL): `VICTORY_MOD_MENU=1` and its overlay
+    /// (SwaveModMenu.exe beside the engine, Insert opens it); F8 saves the player's position for test spots
+    /// (`VICTORY_POS_KEY=1`). Off by default.
+    #[serde(default)]
+    pub mod_menu: bool,
     /// Vice-Tay's memory settings for 16 GB cards (TaynanGT/Vice-Tay scripts/play.ps1, `Get-AutoNvidiaSettings`): the
     /// title's small buffers and read windows in the card's memory, 4 GB of them through Resizable BAR, 3 pipeline
     /// workers. Measured there on an 8-core PC with an RTX 5080: 16 -> 27 fps in one scene. Off: not measured here.
@@ -122,6 +127,7 @@ impl Default for RtSettings {
             shader_gen: 0,
             keyboard_icons: false,
             native_mouse: false,
+            mod_menu: false,
             card_boost: false,
             mip_drop: 0,
             pieces: true,

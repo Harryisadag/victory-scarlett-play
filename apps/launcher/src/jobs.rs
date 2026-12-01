@@ -292,6 +292,12 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
         let stamp = started_at.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut log = config::logs_dir().join(format!("game-{stamp}.log"));
         let mut child = game::spawn_logged(cmd, log.clone(), watch.clone(), None).map_err(|e| format!("could not start the game: {e}"))?;
+        // The mod menu's overlay, beside the engine (it attaches to the game by itself), ended with the game.
+        let mut menu = if rt && cfg.rt.mod_menu {
+            exe.parent().map(|d| d.join("SwaveModMenu.exe")).filter(|m| m.is_file()).and_then(|m| std::process::Command::new(m).spawn().ok())
+        } else {
+            None
+        };
         let started = Instant::now();
         // (NVIDIA-RT) The first start of a new build of the layer stays at about 14 fps for the whole session and
         // runs normally from the second start on (trustno1-coder 10862a6d): it is played 20 s after its first
@@ -415,6 +421,9 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
             );
             std::thread::sleep(Duration::from_millis(1000));
         };
+        if let Some(m) = menu.as_mut() {
+            let _ = m.kill();
+        }
         let _ = std::fs::copy(&log, config::logs_dir().join("game-last.log"));
         let minutes = started.elapsed().as_secs_f64() / 60.0;
         let watch = std::mem::take(&mut *watch.lock().unwrap());
