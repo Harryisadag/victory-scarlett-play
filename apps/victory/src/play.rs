@@ -308,6 +308,13 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     {
         dlss = *mode;
     }
+    // On the Series S profile a scene as large as the picture (DLAA, or DLSS off) stops the title at its
+    // start (0x80000003 at +0x2219650; found by KyleS98/VIctory-Neo 2b5601af4, hit by our users with the F1
+    // menu's 1080 picture): DLSS Quality there, unless `VICTORY_S_FULL_SCENE=1`.
+    if series_s && (dlss == "dlaa" || dlss == "off") && std::env::var_os("VICTORY_S_FULL_SCENE").is_none_or(|v| v != "1") {
+        eprintln!("Series S: the full-size scene ({dlss}) stops the game at its start; DLSS Quality (1280x720) instead");
+        dlss = "quality";
+    }
     // 0: off; 2 to 6: that many frames shown for each one rendered (1, from an older file: 2).
     let (mut framegen, mut times) = (o.framegen.is_some(), o.framegen.unwrap_or(2));
     if let Some(saved) = saved("VICTORY_MENU_FRAMEGEN") {
