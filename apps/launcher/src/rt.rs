@@ -281,7 +281,11 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
         // the frosted, blue-white floors indoors gone in a test from the player's save (1 was too weak).
         set("VICTORY_REFLECT_BOUND", "0.15");
     }
-    let mut out = vec!["--res".to_owned(), res.to_owned(), "--dlss".to_owned(), rt.dlss.clone(), "--fps".to_owned(), rt.fps_cap.clamp(1, 1000).to_string()];
+    // On the Series S profile a scene as large as the picture (DLAA, or DLSS off: native) stops the title at
+    // its start (0x80000003 at +0x2219650; KyleS98/VIctory-Neo 2b5601af4 found it, and our users hit it):
+    // DLSS Quality there.
+    let dlss = if series_s && (rt.dlss == "dlaa" || rt.dlss == "off") { "quality".to_owned() } else { rt.dlss.clone() };
+    let mut out = vec!["--res".to_owned(), res.to_owned(), "--dlss".to_owned(), dlss, "--fps".to_owned(), rt.fps_cap.clamp(1, 1000).to_string()];
     // Which frame generation (trustno1 29d8dbf7): DLSS's, AMD FSR 3's, or auto (DLSS where the card has it).
     if matches!(rt.fg_type.as_str(), "auto" | "dlss" | "fsr") {
         out.push("--fg-type".into());
