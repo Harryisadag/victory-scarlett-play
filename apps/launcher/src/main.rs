@@ -501,21 +501,29 @@ impl eframe::App for App {
                             .checkbox(&mut self.cfg.rt.cut_hold, "Wait at scene changes until the scene has loaded (from Scarlett; can freeze for seconds in the open world)")
                             .on_hover_text("At a camera cut the game waits (up to 3 s) for its reads and pipelines instead of showing black ground and missing objects")
                             .changed();
-                        changed |= ui
-                            .checkbox(&mut self.cfg.kbm, "Mouse look (the pointer is locked in the game window - F2 or ~ frees it and locks it again)")
-                            .on_hover_text("The mouse moves the camera through the game's own mouse support. Keys can be changed in the F1 menu. Alt+Tab also frees the pointer.")
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.cfg.rt.keyboard_icons, "Keyboard icons in the game's button prompts (instead of Xbox buttons)")
-                            .on_hover_text("The game shows its own keyboard keys (W, E, Space...) wherever it shows a button. Animated hold prompts keep their icons.")
-                            .changed();
+                        // One choice for the controls: keyboard and mouse sets its keys, the mouse and the
+                        // prompts together (three separate boxes did not agree with each other).
+                        let mut keyboard = self.cfg.rt.native_mouse;
+                        ui.horizontal(|ui| {
+                            ui.label("Controls:");
+                            changed |= ui.radio_value(&mut keyboard, false, "Controller").changed();
+                            changed |= ui
+                                .radio_value(&mut keyboard, true, "Keyboard & mouse (GTA V PC keys)")
+                                .on_hover_text("W A S D move, mouse looks, left/right click shoot/aim, Shift sprint, Space jump, F enter vehicle, E interact, R reload, Tab weapon wheel, Q cover, Ctrl crouch, C look behind, V camera, Esc/P pause, arrows phone. The game's prompts show these keys. Keys and mouse speed: bindings.ini in %LOCALAPPDATA%/victory ([ and ] change the speed in game).")
+                                .changed();
+                        });
+                        self.cfg.rt.native_mouse = keyboard;
+                        self.cfg.rt.keyboard_icons = keyboard;
+                        self.cfg.kbm = keyboard;
+                        if keyboard {
+                            changed |= ui
+                                .checkbox(&mut self.cfg.rt.mouse_1to1, "1:1 mouse aiming (experimental: if the camera does not turn, untick it)")
+                                .on_hover_text("The mouse goes straight into the game's own aiming. Off, the mouse drives the camera like a stick: always works, a little less direct.")
+                                .changed();
+                        }
                         changed |= ui
                             .checkbox(&mut self.cfg.rt.mod_menu, "Mod menu (Insert opens it): teleport, vehicles, god mode, weather... (offline)")
                             .on_hover_text("The Swave mod menu (from VIctory-TUFF): an overlay over the game window. Insert opens and closes it; arrow keys, Enter and Backspace work it. F8 saves where you stand to %LOCALAPPDATA%/victory/test-spots.txt.")
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.cfg.rt.native_mouse, "Mouse & keyboard mode: native mouse aiming (controllers are not read while on)")
-                            .on_hover_text("Raw mouse aiming, weapon wheel and vehicle controls with the mouse. Keys and sensitivity: bindings.ini in the engine's folder ([ and ] change the sensitivity in game, F9 frees the mouse). This mode shows Xbox buttons in prompts.")
                             .changed();
                     }
                     if scarlett {

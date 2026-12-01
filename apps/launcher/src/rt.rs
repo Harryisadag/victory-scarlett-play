@@ -200,7 +200,9 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
     }
     // The title reads the mouse device only while the pointer is captured (superboynick's capture, trustno1
     // 06afe633: off unless asked for); the toggle key is this repository's (engine-rt).
-    if mouse {
+    // Not with mouse-and-keyboard mode, which hides, reads and recentres the pointer itself: both at once
+    // cancelled every mouse movement.
+    if mouse && !rt.native_mouse {
         set("VICTORY_MOUSE_CAPTURE", "1");
         set("VICTORY_MOUSE_TOGGLE", "1");
     }
@@ -212,6 +214,8 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
     // engine's own folder; controllers are not read while it is on.
     if rt.native_mouse {
         set("VICTORY_MNK", "1");
+        // The camera from the mouse: 1:1 through the game's aiming, or as the right stick (works anywhere).
+        set("VICTORY_NATIVE_MOUSE", if rt.mouse_1to1 { "1" } else { "0" });
     }
     // The Swave mod menu's command server (engine-rt, from GamingCommunityCC/VIctory-TUFF), and F8 saving
     // where the player stands (test spots).
@@ -281,10 +285,10 @@ pub fn args(rt: &RtSettings, series_s: bool, mouse: bool, cut_hold: bool) -> Vec
         // the frosted, blue-white floors indoors gone in a test from the player's save (1 was too weak).
         set("VICTORY_REFLECT_BOUND", "0.15");
     }
-    // On the Series S profile a scene as large as the picture (DLAA, or DLSS off: native) stops the title at
+    // On the Series S profile a 1080 scene (DLAA) stops the title at
     // its start (0x80000003 at +0x2219650; KyleS98/VIctory-Neo 2b5601af4 found it, and our users hit it):
-    // DLSS Quality there.
-    let dlss = if series_s && (rt.dlss == "dlaa" || rt.dlss == "off") { "quality".to_owned() } else { rt.dlss.clone() };
+    // DLSS Quality there. DLSS off is the game's own 720, which runs.
+    let dlss = if series_s && rt.dlss == "dlaa" { "quality".to_owned() } else { rt.dlss.clone() };
     let mut out = vec!["--res".to_owned(), res.to_owned(), "--dlss".to_owned(), dlss, "--fps".to_owned(), rt.fps_cap.clamp(1, 1000).to_string()];
     // Which frame generation (trustno1 29d8dbf7): DLSS's, AMD FSR 3's, or auto (DLSS where the card has it).
     if matches!(rt.fg_type.as_str(), "auto" | "dlss" | "fsr") {

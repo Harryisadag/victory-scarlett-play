@@ -88,6 +88,10 @@ pub struct RtSettings {
     /// (`VICTORY_POS_KEY=1`). Off by default.
     #[serde(default)]
     pub mod_menu: bool,
+    /// With keyboard and mouse: the mouse turns the camera 1:1 through the game's own aiming
+    /// (`VICTORY_NATIVE_MOUSE` on); off, through the right stick (always works). Off by default.
+    #[serde(default)]
+    pub mouse_1to1: bool,
     /// Vice-Tay's memory settings for 16 GB cards (TaynanGT/Vice-Tay scripts/play.ps1, `Get-AutoNvidiaSettings`): the
     /// title's small buffers and read windows in the card's memory, 4 GB of them through Resizable BAR, 3 pipeline
     /// workers. Measured there on an 8-core PC with an RTX 5080: 16 -> 27 fps in one scene. Off: not measured here.
@@ -128,6 +132,7 @@ impl Default for RtSettings {
             keyboard_icons: false,
             native_mouse: false,
             mod_menu: false,
+            mouse_1to1: false,
             card_boost: false,
             mip_drop: 0,
             pieces: true,
