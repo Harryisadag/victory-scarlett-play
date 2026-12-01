@@ -1764,10 +1764,10 @@ impl Staging {
         let mut blind_look = None;
         if !alone
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
-            && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
+            && let Some((now, changed)) = waited(1, || crate::watch::writes_since(start, start + size, true, last.asked))
         {
             const HASH_EVERY: u64 = 8;
-            let unwritten = last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked);
+            let unwritten = last.asked != 0 && !changed;
             last.asked = now;
             let frame = crate::frame::current();
             let turn = frame
@@ -2409,7 +2409,12 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
             // SAFETY: plain data the query filled in.
             let valid = asked && unsafe { entry.VirtualAttributes.Flags } & 1 != 0;
             let mut byte = [0u8];
-            if valid || crate::host::read_into(((page + i) * KERNEL_PAGE) as *const u8, &mut byte) {
+            // (A GPU-resident block is there: its no-access guard is ours, and
+            // reading it would pull it back from the card.)
+            if valid
+                || crate::gpu_owned::is_owned_block((page + i) * KERNEL_PAGE / crate::gpu_owned::BLOCK)
+                || crate::host::read_into(((page + i) * KERNEL_PAGE) as *const u8, &mut byte)
+            {
                 there += 1;
             } else if all {
                 return (there, of);

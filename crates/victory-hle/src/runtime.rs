@@ -11,6 +11,8 @@ static MAIN_IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 pub fn set_main_image(base: usize) {
     MAIN_IMAGE_BASE.store(base, Ordering::Release);
     crate::image_watch::start(base);
+    #[cfg(windows)]
+    crate::modules::testpos::start(base);
 }
 
 pub fn main_image() -> Option<usize> {

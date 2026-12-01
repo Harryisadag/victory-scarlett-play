@@ -18,6 +18,8 @@ pub mod audio;
 pub mod bink;
 #[cfg(windows)]
 pub mod bvh_builder;
+#[cfg(windows)]
+pub mod testpos;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;

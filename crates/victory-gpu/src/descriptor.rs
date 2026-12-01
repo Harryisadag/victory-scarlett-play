@@ -225,6 +225,8 @@ fn mirror(handle: u64) {
     let Some(index) = heap.index(handle) else {
         return;
     };
+    // Renderer port #2: its record is looked at again with the title's own.
+    crate::port_descriptors::mark(handle);
     // Once the host heap is published, a write goes straight to it and the
     // waiting list is never locked again: this runs for every view slot the
     // title writes or copies (11,000-19,000 a frame), on its own recording
@@ -525,16 +527,33 @@ pub(crate) fn sync_heaps() {
         // Those of the changed pages, made together at the end.
         let mut make: Vec<u32> = Vec::new();
         let began = std::time::Instant::now();
-        let taken = written.take(start as usize, end as usize);
-        spent[0] += since(began);
-        let mut parts: Vec<(usize, usize)> = Vec::new();
-        for (range_from, range_end) in taken {
-            let mut page = range_from & !(crate::watch::PAGE - 1);
-            while page < range_end {
-                parts.push((page.max(range_from), (page + crate::watch::PAGE).min(range_end)));
-                page += crate::watch::PAGE;
+        // Ranges of the heap to look at, and whether a range holds a page the
+        // fallback of renderer port #2 looks at whole; the slots its marks told of.
+        let mut parts: Vec<(usize, usize, bool)> = Vec::new();
+        let mut told: Vec<(u32, u32)> = Vec::new();
+        if crate::port_descriptors::adopted(start) {
+            // Renderer port #2 (ProjectLeonida/mandy 2aea01bca, from
+            // Belobug/VIctory-Belobug-AMD d3cf70dc): the slots the title's patched
+            // stores and our calls marked, in place of the changed pages; and a
+            // few of the pages the watch says were written (asked now and then), whole.
+            told = crate::port_descriptors::take(start).unwrap_or_default();
+            if crate::port_descriptors::ask_due(frame) {
+                crate::port_descriptors::asked(&written.take(start as usize, end as usize));
+            }
+            let pages = crate::port_descriptors::to_check(frame);
+            parts = crate::port_descriptors::plan_parts(start, end, step, mirrored_count, &told, &pages, crate::watch::PAGE);
+        } else {
+            for (range_from, range_end) in written.take(start as usize, end as usize) {
+                let mut page = range_from & !(crate::watch::PAGE - 1);
+                while page < range_end {
+                    parts.push((page.max(range_from), (page + crate::watch::PAGE).min(range_end), false));
+                    page += crate::watch::PAGE;
+                }
             }
         }
+        spent[0] += since(began);
+        // The marks' runs are short: more of them a job.
+        let pages_a_job = if told.is_empty() { pages_a_job } else { pages_a_job.max(parts.len() / 48) };
         // A few pages a thread at a time: read, compared with what was last
         // seen there and sorted out, beside one another (14 ms a frame of one
         // thread at 160 pages, run faults-6).
@@ -548,13 +567,14 @@ pub(crate) fn sync_heaps() {
             let mut page_bytes: Vec<u8> = Vec::new();
             let mut changed: Vec<u32> = Vec::new();
             let mut bits: Vec<u64> = Vec::new();
-            for &(from, to) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
+            for &(from, to, check) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
                 let slots = changed_slots(from, to, start as usize, step, mirrored_count);
                 // A record that straddles the range's ends is left
                 // to the range that holds its first byte.
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
                 let lead = (start + first * step) as usize;
                 let records: &[u8] = if in_place {
+                    crate::gpu_owned::pin_class4_range(from, to.saturating_sub(from), "heap_sync");
                     // Read where they are, each record once, and compared
                     // as it is read (`host::Copied::changes_in_place`).
                     let count = (to.saturating_sub(lead) as u64 / step).min(slots.end.saturating_sub(first));
@@ -605,6 +625,11 @@ pub(crate) fn sync_heaps() {
                             .and_then(|b| b.try_into().ok())
                             .map_or(0, u32::from_le_bytes)
                     };
+                    if check && !crate::port_descriptors::was_taken(&told, index) {
+                        // Renderer port #2's fallback: what no mark told of.
+                        let view = !samplers && word(0) == VIEW_TAG;
+                        crate::port_descriptors::missed(index, start + u64::from(index) * step, view, view && host.copied_tabled(index, frame));
+                    }
                     if !samplers && word(0) == VIEW_TAG {
                         // A draw's own table: the draw makes what it
                         // reads of it (`draw.rs` `tables`).
@@ -960,6 +985,9 @@ impl Drop for Heap {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
         heaps.retain(|&(_, _, h)| h != at);
+        drop(heaps);
+        #[cfg(windows)]
+        crate::port_descriptors::let_go(self.start);
     }
 }
 
@@ -1185,7 +1213,7 @@ fn ownerless_cap() -> usize {
             .unwrap_or(1 << 20)
     })
 }
-const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+pub(crate) const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
 /// them as one 64-bit key per slot). The top two bits of `generation` say
@@ -2103,6 +2131,11 @@ pub(crate) extern "system" fn create_heap(
             .then(|| crate::watch::track(start as usize, size as usize, true))
             .flatten(),
     });
+    // Renderer port #2: the title's own stores tell this heap's slots.
+    #[cfg(windows)]
+    if placed && visible && desc.kind == VIEWS_KIND {
+        crate::port_descriptors::adopt(start, desc.count);
+    }
     #[cfg(windows)]
     if visible {
         let at = std::ptr::from_ref::<Heap>(&heap) as usize;

@@ -48,6 +48,9 @@ pub use victory_gpu::console;
 #[cfg(windows)]
 pub use victory_gpu::streamline;
 pub use victory_gpu::save_share;
+/// Renderer port #2 (`VICTORY_PORT_DESCRIPTORS`).
+#[cfg(windows)]
+pub use victory_gpu::port_descriptors;
 #[cfg(windows)]
 pub use victory_gpu::reserve_upload_space;
 #[cfg(all(windows, feature = "diagnostics"))]

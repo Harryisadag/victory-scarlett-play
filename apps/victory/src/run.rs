@@ -401,6 +401,27 @@ pub fn run(
             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
         }
     }
+    // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of descriptor records tell the layer their
+    // slots. Only the 1.0.2.1 executable, each store's bytes checked as well.
+    #[cfg(windows)]
+    if execute && victory_hle::port_descriptors::wanted() {
+        use victory_loader::descriptor_sites::{Hooked, SITES, apply};
+        if image.is_build_1_0_2_1() {
+            let size = image.info().size_of_image as usize;
+            // SAFETY: the image stays mapped, nothing of it has run yet, and the marks are a static.
+            let done = unsafe { apply(image.base(), size, victory_hle::port_descriptors::marks_address(), &SITES) };
+            let patched = done.iter().filter(|d| **d == Hooked::Done).count();
+            println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
+            // A store left unpatched is a writer nothing tells of: then the page route stays, as before.
+            if patched == SITES.len() {
+                victory_hle::port_descriptors::hooked(image.base(), size, patched);
+            } else {
+                println!("renderer port 2: not every store was patched; the heap's changed pages are looked at as before");
+            }
+        } else {
+            println!("renderer port 2: not the 1.0.2.1 executable; no descriptor record store patched");
+        }
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());
@@ -421,6 +442,8 @@ pub fn run(
     victory_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    #[cfg(windows)]
+    load_trainer(image.base(), image.info().size_of_image as u64, exe);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main
@@ -829,4 +852,62 @@ mod cpu_check_tests {
 #[cfg(not(windows))]
 pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
     anyhow::bail!("running titles requires Windows")
+}
+
+/// The optional ScriptHookVI host component is notified before title code runs
+/// (`VICTORY_SHVI_CORE`: the absolute path of the user's own `shvi_core.dll`;
+/// unset, nothing). From furrVIco/furrVI-high v1.0.3's run.rs (GPL-3.0); the DLL
+/// is not ours and not shipped.
+#[cfg(windows)]
+fn load_trainer(base: usize, size: u64, exe: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct TitleInfo {
+        struct_size: u32,
+        version: u32,
+        image_base: *mut core::ffi::c_void,
+        image_size: u64,
+        exe_path: *const u16,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut core::ffi::c_void;
+        fn GetProcAddress(module: *mut core::ffi::c_void, name: *const u8) -> *mut core::ffi::c_void;
+    }
+
+    let Some(path) = std::env::var_os("VICTORY_SHVI_CORE").filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let path = Path::new(&path);
+    if !path.is_absolute() || !path.is_file() {
+        eprintln!("ScriptHookVI: invalid core path {}", path.display());
+        return;
+    }
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    // SAFETY: the path is absolute and NUL terminated. Keep the module loaded.
+    let module = unsafe { LoadLibraryW(wide(path).as_ptr()) };
+    if module.is_null() {
+        eprintln!("ScriptHookVI: could not load {} ({})", path.display(), std::io::Error::last_os_error());
+        return;
+    }
+    // SAFETY: the module and the NUL-terminated export name are valid.
+    let entry = unsafe { GetProcAddress(module, c"victory_on_title_mapped".as_ptr().cast()) };
+    if entry.is_null() {
+        eprintln!("ScriptHookVI: {} has no title-mapped export", path.display());
+        return;
+    }
+    let title_path = wide(exe).leak();
+    let info = TitleInfo {
+        struct_size: size_of::<TitleInfo>() as u32,
+        version: 1,
+        image_base: base as *mut _,
+        image_size: size,
+        exe_path: title_path.as_ptr(),
+    };
+    // SAFETY: this is ScriptHookVI's documented ABI for the mapped title.
+    let entry: unsafe extern "C" fn(*const TitleInfo) -> i32 = unsafe { std::mem::transmute(entry) };
+    let status = unsafe { entry(&info) };
+    eprintln!("ScriptHookVI: {} returned {status}", path.display());
 }

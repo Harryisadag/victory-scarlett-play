@@ -340,6 +340,8 @@ fn main() -> Result<()> {
     victory_hle::reserve_upload_space();
     #[cfg(windows)]
     victory_hle::modules::xmem::reserve_title_spare();
+    #[cfg(feature = "pgo-gen")]
+    pgo_dump();
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if std::env::var_os("VICTORY_AUDIO_CAPTURE").is_some() {
@@ -561,4 +563,24 @@ mod tests {
         assert_eq!(super::agility_version(&[0u8; 64]), None);
         assert_eq!(super::agility_version(&core_bytes(1, 620)[..48]), None);
     }
+}
+
+/// With the `pgo-gen` feature (an instrumented build, `-Cprofile-generate`): the
+/// counters written every `VICTORY_PGO_DUMP_SECS` seconds, since a test run ends
+/// by a kill that skips the exit handler that would write them.
+#[cfg(feature = "pgo-gen")]
+fn pgo_dump() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> i32;
+    }
+    let every = std::env::var("VICTORY_PGO_DUMP_SECS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(60).max(10);
+    let _ = std::thread::Builder::new().name("victory-pgo".into()).spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(every));
+            // SAFETY: the profiling runtime's own call; it rewrites the file named
+            // by `-Cprofile-generate` (with %p a file of this process's own).
+            let code = unsafe { __llvm_profile_write_file() };
+            eprintln!("pgo: counters written ({code})");
+        }
+    });
 }

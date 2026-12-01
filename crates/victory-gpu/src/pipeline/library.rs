@@ -681,10 +681,21 @@ pub(crate) fn pipeline(
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+    // `VICTORY_LIBRARY_SAVE_LESS=1`: a save in play at most every 45 s, and while
+    // pipelines are still being made only once 64 new ones are in: every save
+    // writes the whole library again (970 MB here), which every 20 s of a
+    // compile wave was 1 GB written three times a minute (after Whiplash
+    // NVIDIA's periodic saver, GPL). Off unless set.
+    static LESS: OnceLock<bool> = OnceLock::new();
+    let less = *LESS.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_SAVE_LESS").is_some_and(|v| v == "1"));
+    let every = if less { std::time::Duration::from_secs(45) } else { SAVE_EVERY };
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
+    if less && !now && super::make::waiting() != 0 && library.added.load(Ordering::Relaxed) < 64 {
+        return;
+    }
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if !now && last.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+        if !now && last.is_some_and(|t| t.elapsed() < every) {
             return;
         }
         *last = Some(std::time::Instant::now());
