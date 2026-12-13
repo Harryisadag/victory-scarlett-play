@@ -17,6 +17,7 @@ mod saves;
 mod update;
 mod verify;
 mod vise;
+mod catalog;
 mod host;
 mod sixm;
 mod vodka;
@@ -140,6 +141,10 @@ struct App {
     /// SixM's public server list, fetched on a thread when asked for.
     /// A SixM server hosted from this PC (stopped when dropped).
     hosting: Option<host::Hosting>,
+    /// The mod catalogue (loaded when asked for) and the last install's outcome; `catalog_busy` while one runs.
+    catalog: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<catalog::Entry>, String>>>>,
+    catalog_note: std::sync::Arc<std::sync::Mutex<Option<(bool, String)>>>,
+    catalog_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sixm_list: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<sixm::Server>, String>>>>,
     /// "Verify game files" running or done: its summary.
     verify: Option<Arc<Mutex<Option<verify::Report>>>>,
@@ -187,6 +192,9 @@ impl App {
             vodka_exe: vodka::exe(),
             sixm_list: Default::default(),
             hosting: None,
+            catalog: Default::default(),
+            catalog_note: Default::default(),
+            catalog_busy: Default::default(),
             verify: None,
             minimized_for_game: false,
             rt_preload: false,
@@ -1044,6 +1052,8 @@ impl App {
             theme::card(ui, "Mods & mod menu (VISE)", |ui| self.ui_vise(ui));
             ui.add_space(8.0);
             theme::card(ui, "Online free-roam (SixM)", |ui| changed |= self.ui_sixm(ui));
+            ui.add_space(8.0);
+            theme::card(ui, "More mods (PortWatch catalogue)", |ui| self.ui_catalog(ui));
             return changed;
         }
         if self.cfg.engine == Engine::NvidiaRt {
@@ -1272,6 +1282,90 @@ impl App {
             self.note = Some((true, e));
         }
         changed
+    }
+
+    /// Mods from PortWatch's catalogue that testers marked as working on VODKA, installed into VISE's folders.
+    fn ui_catalog(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(dir) = self.vodka_exe.as_deref().and_then(|e| e.parent()).map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        if vise::installed(&dir).is_none() {
+            ui.label(RichText::new("Install VISE first (above): these mods load through it.").color(theme::TEXT_DIM));
+            return;
+        }
+        ui.label("Mods listed on portwatch-vi.xyz that testers marked as working on VODKA. Install puts a mod's newest release into VISE's folders; Remove takes exactly those files away. Mods are other people's code: check a mod's page and only install ones you trust.");
+        let busy = self.catalog_busy.load(Relaxed);
+        if ui.add_enabled(!busy, egui::Button::new("Load the list")).clicked() {
+            let (slot, ctx) = (self.catalog.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                *slot.lock().unwrap() = Some(catalog::fetch());
+                ctx.request_repaint();
+            });
+        }
+        if let Some((bad, text)) = self.catalog_note.lock().unwrap().clone() {
+            ui.colored_label(if bad { theme::BAD } else { theme::GOOD }, text);
+        }
+        if busy {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().color(theme::ACCENT));
+                ui.label("Working...");
+            });
+        }
+        let list = self.catalog.lock().unwrap().clone();
+        let entries = match list {
+            Some(Ok(e)) => e,
+            Some(Err(e)) => {
+                ui.colored_label(theme::BAD, e);
+                return;
+            }
+            None => return,
+        };
+        let installed = catalog::installed(&dir);
+        egui::ScrollArea::vertical().max_height(360.0).id_salt("catalog").show(ui, |ui| {
+            for e in entries {
+                ui.horizontal(|ui| {
+                    let ui_ctx = ui.ctx().clone();
+                    let run = |action: fn(&std::path::Path, &str) -> Result<String, String>| {
+                        let (note, flag, ctx, dir, repo) = (self.catalog_note.clone(), self.catalog_busy.clone(), ui_ctx.clone(), dir.clone(), e.repo.clone());
+                        flag.store(true, Relaxed);
+                        std::thread::spawn(move || {
+                            let r = action(&dir, &repo);
+                            *note.lock().unwrap() = Some(match r {
+                                Ok(t) => (false, t),
+                                Err(t) => (true, format!("{repo}: {t}")),
+                            });
+                            flag.store(false, Relaxed);
+                            ctx.request_repaint();
+                        });
+                    };
+                    match installed.get(&e.repo) {
+                        Some(tag) => {
+                            if ui.add_enabled(!busy, egui::Button::new("Update").small()).on_hover_text(format!("Installed: {tag}")).clicked() {
+                                run(catalog::install);
+                            }
+                            if ui.add_enabled(!busy, egui::Button::new("Remove").small()).clicked() {
+                                run(|d, r| catalog::remove(d, r).map(|()| format!("{r} removed")));
+                            }
+                        }
+                        None => {
+                            if ui.add_enabled(!busy, egui::Button::new("Install").small()).clicked() {
+                                run(catalog::install);
+                            }
+                        }
+                    }
+                    if ui.small_button("Page").clicked() {
+                        let _ = std::process::Command::new("explorer").arg(format!("https://github.com/{}", e.repo)).spawn();
+                    }
+                    ui.label(RichText::new(&e.name).strong());
+                    ui.label(RichText::new(format!("{} · {} likes · works on VODKA for {}/{} testers", e.category, e.likes, e.vodka_yes, e.vodka_of)).small().color(theme::TEXT_DIM));
+                });
+                if !e.description.is_empty() {
+                    ui.label(RichText::new(&e.description).small().color(theme::TEXT_DIM));
+                }
+                ui.add_space(2.0);
+            }
+        });
     }
 
     /// Host a SixM server from this PC: one code for friends to paste.
