@@ -112,6 +112,12 @@ if ($whiskey) {
     "Whiskey v$whiskeyVersion by nerofrizzy (whiskey.exe), built unmodified from whiskey-source.zip of https://github.com/nerofrizzy/Whiskey/releases/tag/v$whiskeyVersion. GPL-3.0: that zip is the complete source." |
         Add-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
 }
+# Co-op (vodka-coop: VODKA + 4PlayersCoop, with its licences and SOURCE.txt) and SixM (plugin, server, playitd) as
+# assembled in the test copy; the D3D12 runtime the launcher copies into vodka-coop on play is never shipped.
+foreach ($extra in 'vodka-coop', 'sixm') {
+    $from = Join-Path $root "dist\victory-scarlett-play\$extra"
+    if (Test-Path $from) { Copy-Item -Recurse $from $stage; Remove-Item -Recurse -Force (Join-Path $stage "$extra\D3D12") -ErrorAction SilentlyContinue }
+}
 Copy-Item (Join-Path $target 'release\launcher.exe') (Join-Path $stage 'Launcher.exe')
 Copy-Item LICENSE $stage
 @"
