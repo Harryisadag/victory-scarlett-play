@@ -102,6 +102,8 @@ New-Item -ItemType Directory -Force (Join-Path $vodka 'scripts') | Out-Null
 Copy-Item (Join-Path $vodkaTarget 'release\vodka.exe') $vodka
 Copy-Item -Recurse (Join-Path $vodkaTarget 'release\shader-replace') $vodka
 Copy-Item (Join-Path $VodkaTree 'scripts\get-runtimes.ps1') (Join-Path $vodka 'scripts')
+# Our own VISE scripts (loaded from vodka\scripts once VISE is installed).
+Copy-Item (Join-Path $root 'mods\*.luau') (Join-Path $vodka 'scripts')
 Copy-Item (Join-Path $VodkaTree 'LICENSE') (Join-Path $vodka 'LICENSE-VODKA.txt')
 "VODKA by skuza (https://github.com/skuza-oss/vodka) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')

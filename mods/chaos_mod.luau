@@ -1,0 +1,367 @@
+-- Chaos Mod for GTA VI 1.0.2.1 under VISE (victory-scarlett-play).
+-- Every so often a random effect hits you: weather, explosions, wanted levels, slow motion, low gravity,
+-- traffic surges and more. A bar at the top of the screen counts down to the next one.
+--
+-- F7: chaos on / off.  Settings (interval, effect length, on/off): F4 menu.
+--
+-- Online (SixM): every effect changes only your own player, your own vehicle and what your game shows, so
+-- it never touches other players. Natives come from VISE's examples and its verified 1.0.2.1 list.
+
+local KEY_TOGGLE = "F7"
+
+local enabled = vise.storage.get("enabled") ~= false
+local interval = tonumber(vise.storage.get("interval")) or 30 -- seconds between effects
+local duration = tonumber(vise.storage.get("duration")) or 20 -- seconds a timed effect lasts
+
+local until_next = interval
+local active = {} -- { effect, left }
+local recent = {} -- names of the last few effects, not repeated
+local banner, banner_left = "", 0.0
+
+local function call(name: string, sig: string, ...: any): (boolean, ...any)
+    return pcall(vise.native.call, name, sig, ...)
+end
+
+local function player(): any?
+    local ok, ped = call("PLAYER::PLAYER_PED_ID", "->h")
+    if ok and vise.native.handle_valid(ped) then
+        return ped
+    end
+    return nil
+end
+
+local function vehicle(ped: any): any?
+    local ok, veh = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
+    if ok and vise.native.handle_valid(veh) then
+        local ok_e, exists = call("ENTITY::DOES_ENTITY_EXIST", "h->b", veh)
+        if ok_e and exists then
+            return veh
+        end
+    end
+    return nil
+end
+
+local function coords(ent: any): (number, number, number)?
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ent, true)
+    if ok then
+        return x, y, z
+    end
+    return nil
+end
+
+local function weather(key: string)
+    local h = vise.joaat(key)
+    call("MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->", h, h, 0.0, true)
+end
+
+local function natural_weather()
+    call("MISC::CLEAR_OVERRIDE_WEATHER", "->")
+    call("MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+    call("MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
+    call("MISC::SET_WIND_SPEED", "f32->", -1.0)
+    call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 0, false)
+end
+
+local function boom_near(ped: any, dist: number, kind: number, scale: number)
+    local x, y, z = coords(ped)
+    if not x then
+        return
+    end
+    local a = math.random() * math.pi * 2
+    call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x + math.cos(a) * dist, y + math.sin(a) * dist, z, kind, scale, true, false, 0.5)
+end
+
+-- start(ped, veh), tick(ped, veh) every frame while active, stop(ped, veh). `timed` effects last `duration`.
+-- `needs_vehicle` effects are only picked while you drive.
+type Effect = {
+    name: string,
+    timed: boolean?,
+    needs_vehicle: boolean?,
+    start: ((any, any?) -> ())?,
+    tick: ((any, any?) -> ())?,
+    stop: ((any, any?) -> ())?,
+}
+
+local EFFECTS: { Effect } = {
+    { name = "Wanted: 3 stars", start = function(ped) call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 3) end },
+    { name = "Wanted: 5 stars", start = function(ped) call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 5) end },
+    { name = "Never wanted", start = function(ped) call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", ped) end },
+    {
+        name = "Cops look away",
+        timed = true,
+        start = function(ped) call("PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, true) end,
+        stop = function(ped) call("PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, false) end,
+    },
+    { name = "Close call", start = function(ped) boom_near(ped, 9.0, 0, 1.0) end },
+    {
+        name = "Fireworks",
+        timed = true,
+        tick = function(ped)
+            if math.random() < 0.04 then
+                boom_near(ped, 15.0 + math.random() * 15.0, 0, 0.6)
+            end
+        end,
+    },
+    {
+        name = "Lightning storm",
+        timed = true,
+        start = function() weather("thunder") end,
+        tick = function(ped)
+            if math.random() < 0.02 then
+                local x, y, z = coords(ped)
+                if x then
+                    local a = math.random() * math.pi * 2
+                    call("MISC::_FORCE_LIGHTNING_STRIKE_AT_COORDS", "v3->", x + math.cos(a) * 25.0, y + math.sin(a) * 25.0, z)
+                    call("MISC::FORCE_LIGHTNING_FLASH", "->")
+                end
+            end
+        end,
+        stop = natural_weather,
+    },
+    {
+        name = "Hurricane",
+        timed = true,
+        start = function()
+            weather("hurricane")
+            call("MISC::SET_WIND_SPEED", "f32->", 28.0)
+            call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 12, true)
+        end,
+        stop = natural_weather,
+    },
+    { name = "Sunny day", start = function() weather("sunny") end },
+    { name = "Midnight", start = function() call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 0, 0, 0, false) end },
+    { name = "High noon", start = function() call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 12, 0, 0, false) end },
+    {
+        name = "Slow motion",
+        timed = true,
+        start = function() call("MISC::SET_TIME_SCALE", "f32->", 0.4) end,
+        stop = function() call("MISC::SET_TIME_SCALE", "f32->", 1.0) end,
+    },
+    {
+        name = "Moon gravity",
+        timed = true,
+        start = function(ped) call("ENTITY::SET_ENTITY_HAS_GRAVITY", "h,b->", ped, false) end,
+        stop = function(ped) call("ENTITY::SET_ENTITY_HAS_GRAVITY", "h,b->", ped, true) end,
+    },
+    { name = "Yeet", start = function(ped) call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", ped, 0.0, 0.0, 22.0) end },
+    {
+        name = "Invincible",
+        timed = true,
+        start = function(ped) call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", ped, true) end,
+        stop = function(ped) call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", ped, false) end,
+    },
+    {
+        name = "Infinite ammo",
+        timed = true,
+        start = function(ped) call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, true) end,
+        stop = function(ped) call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, false) end,
+    },
+    {
+        name = "Ghost",
+        timed = true,
+        start = function(ped) call("ENTITY::SET_ENTITY_ALPHA", "h,i32,b->", ped, 70, false) end,
+        stop = function(ped) call("ENTITY::RESET_ENTITY_ALPHA", "h->", ped) end,
+    },
+    {
+        name = "Sonic legs",
+        timed = true,
+        tick = function(ped) call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.45) end,
+        stop = function(ped) call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.0) end,
+    },
+    {
+        name = "Rush hour",
+        timed = true,
+        start = function() call("VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", 3.0) end,
+        tick = function()
+            call("VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 3.0)
+            call("PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 3.0)
+        end,
+        stop = function() call("VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", 1.0) end,
+    },
+    {
+        name = "Ghost town",
+        timed = true,
+        tick = function()
+            call("VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 0.0)
+            call("PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 0.0)
+        end,
+    },
+    { name = "Payday", start = function() call("VISE::_ADD_CASH", "u32,i64->i64", 0x96F2DE61, 5000) end },
+    -- Driving only.
+    { name = "Nitro kick", needs_vehicle = true, start = function(_, veh) call("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", veh, 55.0, false) end },
+    { name = "Bunny hop", needs_vehicle = true, start = function(_, veh) call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, 0.0, 0.0, 14.0) end },
+    { name = "Car repaired", needs_vehicle = true, start = function(_, veh) call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh) end },
+    {
+        name = "Engine failure",
+        timed = true,
+        needs_vehicle = true,
+        tick = function(_, veh)
+            if veh then
+                call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, false, true, true)
+            end
+        end,
+        stop = function(_, veh)
+            if veh then
+                call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
+            end
+        end,
+    },
+    {
+        name = "Floaty car",
+        timed = true,
+        needs_vehicle = true,
+        start = function(_, veh) call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", veh, false) end,
+        stop = function(_, veh)
+            if veh then
+                call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", veh, true)
+            end
+        end,
+    },
+}
+
+local function is_active(e: Effect): boolean
+    for _, a in active do
+        if a.effect == e then
+            return true
+        end
+    end
+    return false
+end
+
+local function pick(in_vehicle: boolean): Effect?
+    local pool = {}
+    for _, e in EFFECTS do
+        if (in_vehicle or not e.needs_vehicle) and not table.find(recent, e.name) and not is_active(e) then
+            table.insert(pool, e)
+        end
+    end
+    if #pool == 0 then
+        return nil
+    end
+    return pool[math.random(#pool)]
+end
+
+local function stop_all()
+    local ped = player()
+    for _, a in active do
+        if a.effect.stop and ped then
+            a.effect.stop(ped, a.vehicle)
+        end
+    end
+    active = {}
+end
+
+local function trigger()
+    local ped = player()
+    if not ped then
+        return
+    end
+    local veh = vehicle(ped)
+    local e = pick(veh ~= nil)
+    if not e then
+        return
+    end
+    table.insert(recent, e.name)
+    if #recent > 6 then
+        table.remove(recent, 1)
+    end
+    if e.start then
+        e.start(ped, veh)
+    end
+    if e.timed then
+        -- The vehicle is kept so the effect is undone on that car even after you leave it.
+        table.insert(active, { effect = e, left = duration, vehicle = veh })
+    end
+    banner, banner_left = e.name, 4.0
+    vise.log("chaos_mod: " .. e.name)
+end
+
+vise.on_tick(function(dt: number)
+    if vise.input.just_pressed(KEY_TOGGLE) then
+        enabled = not enabled
+        vise.storage.set("enabled", enabled)
+        banner, banner_left = enabled and "Chaos on" or "Chaos off", 2.5
+        if not enabled and vise.native.available() then
+            stop_all()
+        end
+    end
+    banner_left = math.max(0.0, banner_left - dt)
+    if not enabled or not vise.native.available() then
+        return
+    end
+    local ped = player()
+    if not ped then
+        return
+    end
+    for i = #active, 1, -1 do
+        local a = active[i]
+        a.left -= dt
+        if a.left <= 0 then
+            if a.effect.stop then
+                a.effect.stop(ped, a.vehicle)
+            end
+            table.remove(active, i)
+        elseif a.effect.tick then
+            a.effect.tick(ped, a.vehicle)
+        end
+    end
+    until_next -= dt
+    if until_next <= 0 then
+        until_next = interval
+        trigger()
+    end
+end)
+
+vise.ui.on_hud(function()
+    if not enabled and banner_left <= 0 then
+        return
+    end
+    local x, y, w = 24, 24, 360
+    if enabled then
+        vise.ui.draw_rect(x, y, w, 8, 0.08, 0.08, 0.10, 0.75, 3.0)
+        vise.ui.draw_rect(x, y, w * math.clamp(1 - until_next / interval, 0, 1), 8, 0.95, 0.25, 0.35, 0.95, 3.0)
+        local row = y + 16
+        for _, a in active do
+            vise.ui.draw_text(x, row, string.format("%s  %ds", a.effect.name, math.ceil(a.left)), 1, 1, 1, 0.9)
+            row += 20
+        end
+    end
+    if banner_left > 0 then
+        vise.ui.draw_text(x, y + 16 + #active * 20 + 6, banner, 1.0, 0.85, 0.2, math.min(1.0, banner_left))
+    end
+end)
+
+vise.ui.on_menu(function()
+    vise.ui.window("Chaos Mod", function()
+        local on, changed = vise.ui.checkbox("Chaos on (F7)", enabled)
+        if changed then
+            enabled = on
+            vise.storage.set("enabled", enabled)
+        end
+        local iv, c1 = vise.ui.slider_int("Seconds between effects", interval, 10, 120)
+        if c1 then
+            interval = iv
+            until_next = math.min(until_next, interval)
+            vise.storage.set("interval", interval)
+        end
+        local du, c2 = vise.ui.slider_int("Effect length (s)", duration, 5, 60)
+        if c2 then
+            duration = du
+            vise.storage.set("duration", duration)
+        end
+        if vise.ui.button("Trigger one now") then
+            until_next = 0
+        end
+        vise.ui.text(string.format("%d effects", #EFFECTS))
+    end)
+end)
+
+vise.events.on("vise.mods.restore_all", function()
+    stop_all()
+end)
+
+vise.on_unload(function(reason: string)
+    if reason ~= "shutdown" then
+        stop_all()
+    end
+end)
