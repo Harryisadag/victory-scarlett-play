@@ -5,8 +5,9 @@
 // secret (DISCORD_WEBHOOK) and never appears in the launcher or the repository, so the public .exe holds only this
 // Worker's address, which can do nothing but post size-checked, rate-limited reports.
 
-const MAX_BODY = 4 * 1024 * 1024; // whole request
+const MAX_BODY = 8 * 1024 * 1024; // whole request
 const MAX_LOG = 60 * 1024; // end of the game log
+const MAX_FULL_LOG = 3 * 1024 * 1024; // the whole logs, after a crash
 const MAX_SHOTS = 4;
 const MAX_SHOT = 700 * 1024; // one JPEG
 const TEXT = 1000; // any one text field
@@ -80,6 +81,8 @@ export default {
     const files = [];
     const log = typeof report.log_tail === 'string' ? report.log_tail.slice(-MAX_LOG) : '';
     if (log) files.push(['log.txt', new Blob([log], { type: 'text/plain' })]);
+    const full = typeof report.full_log === 'string' ? report.full_log.slice(-MAX_FULL_LOG) : '';
+    if (full) files.push(['full-log.txt', new Blob([full], { type: 'text/plain' })]);
     const shots = Array.isArray(report.screenshots) ? report.screenshots.slice(0, MAX_SHOTS) : [];
     for (const [i, s] of shots.entries()) {
       if (typeof s !== 'string') continue;

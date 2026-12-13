@@ -21,7 +21,7 @@ pub fn available() -> bool {
 /// What a report holds, shown to the player before they agree.
 pub const WHAT: &str = "Your CPU, GPU, graphics driver, RAM and Windows version; the frame rate and memory use of each \
 session; a summary of the game's log (its settings, frame rate over time, warnings and errors; your Windows user name \
-is blanked out), and the end of the log when it crashes; and (if you allow it) up to 4 small screenshots of the game window, taken only while the game is the window in front. \
+is blanked out), and the whole log (and the online logs) when it crashes; and (if you allow it) up to 4 small screenshots of the game window, taken only while the game is the window in front. \
 No names, accounts, files or IP-based tracking; an anonymous random id tells reports from one PC apart.";
 
 pub fn build(cfg: &Config, hw: &Hardware, s: &Session, build: &str) -> serde_json::Value {
@@ -33,6 +33,9 @@ pub fn build(cfg: &Config, hw: &Hardware, s: &Session, build: &str) -> serde_jso
     } else {
         Vec::new()
     };
+    // Room under the relay's 4 MB limit (it rejects a larger report whole) after the screenshots and the rest.
+    let room = (4 * 1024 * 1024usize).saturating_sub(shots.iter().map(String::len).sum::<usize>() + 256 * 1024);
+    let full_log = if failed { full_logs(&s.log, room.min(3 * 1024 * 1024)) } else { String::new() };
     serde_json::json!({
         "kind": "victory-scarlett-play-report",
         "install_id": cfg.install_id,
@@ -47,6 +50,7 @@ pub fn build(cfg: &Config, hw: &Hardware, s: &Session, build: &str) -> serde_jso
         } else {
             format!("{} / {:?}{}", s.preset, cfg.lighting, if cfg.hooks { " / hooks" } else { "" })
         },
+        "full_log": full_log,
         "crash_files": s.crash_files.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         "tdr_delay": crate::hardware::tdr_delay(),
         "outcome": s.outcome,
@@ -147,6 +151,28 @@ fn digest(log: &str, failed: bool) -> String {
     out
 }
 
+/// After a crash: the whole game log, then SixM's and ViceHook's (online sessions), user name blanked, the end of
+/// each kept when they pass the relay's limit.
+fn full_logs(game: &std::path::Path, most: usize) -> String {
+    let online = crate::sixm::online_dir();
+    let mut out = String::new();
+    for (name, path) in [("game log", game.to_path_buf()), ("SixM.log", online.join("SixM").join("SixM.log")), ("ViceHook.log", online.join("ViceHook.log"))] {
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        let budget = (most - out.len().min(most)) / 2;
+        let mut start = text.len().saturating_sub(budget);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        out.push_str(&format!("===== {name}{}\n", if start > 0 { " (end)" } else { "" }));
+        for l in text[start..].lines() {
+            out.push_str(&blank_user(l));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// A Windows user folder's name blanked: `C:\Users\<name>` (either slash, any case) becomes `C:\Users\<user>`.
 fn blank_user(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
@@ -190,5 +216,21 @@ mod digest_tests {
         assert!(d.contains("x2  2026 WARN"), "{d}");
         assert!(d.contains("12.0 fps"), "{d}");
         assert!(!d.contains("end of the log"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn full_logs_keep_everything_and_blank_the_user() {
+        let p = std::env::temp_dir().join(format!("vsp-full-log-{}.log", std::process::id()));
+        let body: String = (0..5000).map(|i| format!("line {i} C:\\Users\\bob\\x\n")).collect();
+        std::fs::write(&p, &body).unwrap();
+        let out = super::full_logs(&p, 3 << 20);
+        assert!(super::full_logs(&p, 4096).len() < 4096 + 64);
+        std::fs::remove_file(&p).ok();
+        assert!(out.starts_with("===== game log\n"));
+        assert!(out.contains("line 0 ") && out.contains("line 4999 "));
+        assert!(!out.contains("bob"));
     }
 }
