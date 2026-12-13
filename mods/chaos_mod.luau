@@ -1,11 +1,13 @@
 -- Chaos Mod for GTA VI 1.0.2.1 under VISE (victory-scarlett-play).
--- Every so often a random effect hits you: weather, explosions, wanted levels, slow motion, low gravity,
--- traffic surges and more. A bar at the top of the screen counts down to the next one.
+-- Every so often a random effect hits: you (wanted levels, low gravity, ...) or the world around you (a tornado,
+-- flying or exploding traffic, tanks or alligators replacing what spawns, panic, ...). A bar at the top of the
+-- screen counts down to the next one.
 --
 -- F7: chaos on / off.  Settings (interval, effect length, on/off): F4 menu.
 --
--- Online (SixM): every effect changes only your own player, your own vehicle and what your game shows, so
--- it never touches other players. Natives come from VISE's examples and its verified 1.0.2.1 list.
+-- Online (SixM): effects run in your own game only: your player, your car and the traffic and people your game
+-- simulates. Other players are never touched; each player who runs it gets their own chaos.
+-- Natives come from VISE's examples and its verified 1.0.2.1 list; model names from VISE's menu catalogue.
 
 local KEY_TOGGLE = "F7"
 
@@ -71,15 +73,63 @@ local function boom_near(ped: any, dist: number, kind: number, scale: number)
     call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x + math.cos(a) * dist, y + math.sin(a) * dist, z, kind, scale, true, false, 0.5)
 end
 
--- start(ped, veh), tick(ped, veh) every frame while active, stop(ped, veh). `timed` effects last `duration`.
+-- Up to `n` vehicles near you other than your own (sampled with GET_CLOSEST_VEHICLE around you).
+local function nearby_vehicles(ped: any, own: any?, n: number): { any }
+    local x, y, z = coords(ped)
+    local found = {}
+    if not x then
+        return found
+    end
+    for _ = 1, n * 3 do
+        local a, d = math.random() * math.pi * 2, 8.0 + math.random() * 45.0
+        local ok, v = call("VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h", x + math.cos(a) * d, y + math.sin(a) * d, z, 20.0, 0, 70)
+        if ok and vise.native.handle_valid(v) and v ~= own and not table.find(found, v) then
+            table.insert(found, v)
+            if #found >= n then
+                break
+            end
+        end
+    end
+    return found
+end
+
+-- A spawn rule while the effect runs (VISE swaps the model of every ped or vehicle the game spawns).
+local function swap_spawns(kind: string, pool: { string }, chance: number): (any) -> ()
+    return function(_, _, st)
+        if vise.spawn.available() then
+            local hashes = {}
+            for _, name in pool do
+                table.insert(hashes, vise.mm3_64(name)) -- GTA VI model keys are 64-bit MurmurHash3 of the name
+            end
+            local token = vise.spawn.add_rule({ kind = kind, action = "replace", replace_with = hashes, chance = chance })
+            if token then
+                st.token = token
+            end
+        end
+    end
+end
+
+local function unswap(_, _, st)
+    if st.token then
+        vise.spawn.remove(st.token)
+    end
+end
+
+local function crowd()
+    call("VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 2.0)
+    call("PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 2.0)
+end
+
+-- start(ped, veh, st), tick(ped, veh, st) every frame while active, stop(ped, veh, st); `st` is the effect's own
+-- table for this run. `timed` effects last `duration`.
 -- `needs_vehicle` effects are only picked while you drive.
 type Effect = {
     name: string,
     timed: boolean?,
     needs_vehicle: boolean?,
-    start: ((any, any?) -> ())?,
-    tick: ((any, any?) -> ())?,
-    stop: ((any, any?) -> ())?,
+    start: ((any, any?, any) -> ())?,
+    tick: ((any, any?, any) -> ())?,
+    stop: ((any, any?, any) -> ())?,
 }
 
 local EFFECTS: { Effect } = {
@@ -187,6 +237,149 @@ local EFFECTS: { Effect } = {
         end,
     },
     { name = "Payday", start = function() call("VISE::_ADD_CASH", "u32,i64->i64", 0x96F2DE61, 5000) end },
+    -- The world around you.
+    {
+        name = "Tornado",
+        timed = true,
+        start = function(ped, _, st)
+            local x, y, z = coords(ped)
+            local ok_f, fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", ped)
+            if x and ok_f then
+                local ok, id = call("PED::CREATE_GRAVITY_WELL", "i32,h,f32,f32,f32,f32,f32,f32,b->i32", 0, ped, x + fx * 25.0, y + fy * 25.0, z, 40.0, 65.0, duration, true)
+                if ok then
+                    st.well = id
+                end
+            end
+        end,
+        stop = function(_, _, st)
+            if st.well then
+                call("PED::_DELETE_GRAVITY_WELL", "i32,i32->", 0, st.well)
+            end
+        end,
+    },
+    {
+        name = "Traffic takes flight",
+        start = function(ped, veh)
+            for _, v in nearby_vehicles(ped, veh, 8) do
+                call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, 18.0)
+            end
+        end,
+    },
+    {
+        name = "Exploding traffic",
+        start = function(ped, veh)
+            for _, v in nearby_vehicles(ped, veh, 3) do
+                local x, y, z = coords(v)
+                if x then
+                    call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x, y, z, 0, 1.0, true, false, 0.4)
+                end
+            end
+        end,
+    },
+    {
+        name = "Zero-g traffic",
+        timed = true,
+        start = function(ped, veh, st)
+            st.cars = nearby_vehicles(ped, veh, 10)
+            for _, v in st.cars do
+                call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", v, false)
+                call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, 3.0)
+            end
+        end,
+        stop = function(_, _, st)
+            for _, v in st.cars or {} do
+                call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", v, true)
+            end
+        end,
+    },
+    {
+        name = "Traffic freeze",
+        timed = true,
+        start = function(ped, veh, st)
+            st.cars = nearby_vehicles(ped, veh, 12)
+            for _, v in st.cars do
+                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", v, true)
+            end
+        end,
+        stop = function(_, _, st)
+            for _, v in st.cars or {} do
+                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", v, false)
+            end
+        end,
+    },
+    {
+        name = "Road rage",
+        timed = true,
+        tick = function(ped, veh, st)
+            st.t = (st.t or 0) + 1
+            if st.t % 90 == 1 then
+                for _, v in nearby_vehicles(ped, veh, 6) do
+                    call("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", v, 40.0, false)
+                end
+            end
+        end,
+    },
+    {
+        name = "Mass panic",
+        timed = true,
+        tick = function(ped) call("PLAYER::SET_ALL_NEUTRAL_RANDOM_PEDS_FLEE_THIS_FRAME", "h->", ped) end,
+    },
+    {
+        name = "Gator invasion",
+        timed = true,
+        start = swap_spawns("ped", { "a_c_alligator_01" }, 0.6),
+        tick = crowd,
+        stop = unswap,
+    },
+    {
+        name = "Tank traffic",
+        timed = true,
+        start = swap_spawns("vehicle", { "rhino", "apc", "brigade" }, 1.0),
+        tick = crowd,
+        stop = unswap,
+    },
+    {
+        name = "Supercar city",
+        timed = true,
+        start = swap_spawns("vehicle", { "emerus", "furia", "italirsx", "ragno", "tempesta", "thrax", "vitello", "zorrusso" }, 1.0),
+        tick = crowd,
+        stop = unswap,
+    },
+    {
+        name = "Bike lane",
+        timed = true,
+        start = swap_spawns("vehicle", { "bmx", "cruiser", "scorcher", "tribike", "mobilityscooter", "wheelchair" }, 1.0),
+        tick = crowd,
+        stop = unswap,
+    },
+    {
+        name = "Construction zone",
+        timed = true,
+        start = swap_spawns("vehicle", { "bulldozer", "digger", "dump", "forklift", "tiptruck" }, 1.0),
+        tick = crowd,
+        stop = unswap,
+    },
+    {
+        name = "Time warp",
+        timed = true,
+        tick = function(_, _, st)
+            st.m = ((st.m or -1) + 1) % 1440
+            if not st.h then
+                local ok_h, h = call("CLOCK::GET_CLOCK_HOURS", "->i32")
+                local ok_m, m = call("CLOCK::GET_CLOCK_MINUTES", "->i32")
+                st.base = (ok_h and ok_m) and (h * 60 + m) or 0
+                st.h = true
+            end
+            local t = (st.base + st.m * 2) % 1440
+            call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", t // 60, t % 60, 0, false)
+        end,
+    },
+    {
+        name = "Rough seas",
+        timed = true,
+        start = function() call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 12, true) end,
+        stop = function() call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 0, false) end,
+    },
     -- Driving only.
     { name = "Nitro kick", needs_vehicle = true, start = function(_, veh) call("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", veh, 55.0, false) end },
     { name = "Bunny hop", needs_vehicle = true, start = function(_, veh) call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, 0.0, 0.0, 14.0) end },
@@ -245,7 +438,7 @@ local function stop_all()
     local ped = player()
     for _, a in active do
         if a.effect.stop and ped then
-            a.effect.stop(ped, a.vehicle)
+            a.effect.stop(ped, a.vehicle, a.st)
         end
     end
     active = {}
@@ -265,12 +458,13 @@ local function trigger()
     if #recent > 6 then
         table.remove(recent, 1)
     end
+    local st = {}
     if e.start then
-        e.start(ped, veh)
+        e.start(ped, veh, st)
     end
     if e.timed then
         -- The vehicle is kept so the effect is undone on that car even after you leave it.
-        table.insert(active, { effect = e, left = duration, vehicle = veh })
+        table.insert(active, { effect = e, left = duration, vehicle = veh, st = st })
     end
     banner, banner_left = e.name, 4.0
     vise.log("chaos_mod: " .. e.name)
@@ -298,11 +492,11 @@ vise.on_tick(function(dt: number)
         a.left -= dt
         if a.left <= 0 then
             if a.effect.stop then
-                a.effect.stop(ped, a.vehicle)
+                a.effect.stop(ped, a.vehicle, a.st)
             end
             table.remove(active, i)
         elseif a.effect.tick then
-            a.effect.tick(ped, a.vehicle)
+            a.effect.tick(ped, a.vehicle, a.st)
         end
     end
     until_next -= dt
