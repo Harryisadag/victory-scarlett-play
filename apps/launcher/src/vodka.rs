@@ -66,6 +66,9 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     if has_dlss(exe) {
         cmd.env("LARP_DLSS_PATH", dir.join("dlss")).env("LARP_STREAMLINE_DIR", dir.join("streamline"));
     }
+    if !cfg.coop && crate::sixm::installed(dir) {
+        crate::sixm::write_connect(dir, &cfg.sixm_server, &cfg.sixm_name, &cfg.sixm_password)?;
+    }
     if cfg.coop {
         let coop_dir = run.parent().ok_or("no co-op folder")?;
         // The Agility SDK loads from beside the exe only; shaders, DLSS and Streamline are shared with `vodka`.
