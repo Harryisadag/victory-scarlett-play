@@ -1,51 +1,57 @@
--- Chaos Mod for GTA VI 1.0.2.1 under VISE (victory-scarlett-play).
--- Every so often a random effect hits: you (wanted levels, low gravity, ...) or the world around you (a tornado,
--- flying or exploding traffic, tanks or alligators replacing what spawns, panic, ...). A bar at the top of the
--- screen counts down to the next one.
---
--- F6: chaos on / off.  Settings (interval, effect length, on/off, same chaos as others): F4 menu.
---
--- "Same chaos as other players": every player who ticks it gets the same effect at the same moment, every
--- SYNC_INTERVAL seconds. The effect is picked from the real time (the game's POSIX clock), so it needs no server
--- change and works on any SixM server, as long as the players' PC clocks are right (Windows keeps them within a
--- second). World effects then hit each player's own surroundings at once.
---
--- Online (SixM): effects run in your own game only: your player, your car and the traffic and people your game
--- simulates. Other players are never touched; each player who runs it gets their own chaos.
--- Natives come from VISE's examples and its verified 1.0.2.1 list; model names from VISE's menu catalogue.
+-- Chaos Mod for GTA VI 1.0.2.1 under VISE. 37 effects.
+-- F6 toggles chaos. Open the VISE menu (F4) to change the solo interval and duration.
+-- Synced mode chooses a weighted effect every 30 real-time seconds using the POSIX
+-- clock. Everyone needs the same script and synchronized PC clocks. Driving effects
+-- can be missed if the local player is outside the driver's seat.
 
 local KEY_TOGGLE = "F6"
 
 local enabled = vise.storage.get("enabled") ~= false
-local interval = tonumber(vise.storage.get("interval")) or 30 -- seconds between effects
-local duration = tonumber(vise.storage.get("duration")) or 20 -- seconds a timed effect lasts
+local interval = math.clamp(tonumber(vise.storage.get("interval")) or 30, 10, 120) -- seconds between effects
+local duration = math.clamp(tonumber(vise.storage.get("duration")) or 20, 5, 60) -- seconds a timed effect lasts
 local synced = vise.storage.get("synced") == true
 local SYNC_INTERVAL, SYNC_DURATION = 30, 20 -- fixed, so every player's game agrees
 local last_slot: number? = nil
 local sync_failed = false
 
 local until_next = interval
-local active = {} -- { effect, left }
-local recent = {} -- names of the last few effects, not repeated
+local last_effect: string? = nil
+local restore_requested = false
+local waiting = false
 local banner, banner_left = "", 0.0
 
 local function call(name: string, sig: string, ...: any): (boolean, ...any)
     return pcall(vise.native.call, name, sig, ...)
 end
 
+-- nil means the existence query failed and cleanup can retry.
+local function entity_exists(handle: any): boolean?
+    if not vise.native.handle_valid(handle) then
+        return false
+    end
+    local ok, exists = call("ENTITY::DOES_ENTITY_EXIST", "h->b", handle)
+    if ok then
+        return exists
+    end
+    return nil
+end
+
 local function player(): any?
     local ok, ped = call("PLAYER::PLAYER_PED_ID", "->h")
-    if ok and vise.native.handle_valid(ped) then
-        return ped
+    if ok and entity_exists(ped) then
+        local checked, dead = call("ENTITY::IS_ENTITY_DEAD", "h->b", ped)
+        if checked and not dead then
+            return ped
+        end
     end
     return nil
 end
 
 local function vehicle(ped: any): any?
     local ok, veh = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
-    if ok and vise.native.handle_valid(veh) then
-        local ok_e, exists = call("ENTITY::DOES_ENTITY_EXIST", "h->b", veh)
-        if ok_e and exists then
+    if ok and entity_exists(veh) then
+        local checked, driver = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", veh, -1)
+        if checked and driver == ped then
             return veh
         end
     end
@@ -57,33 +63,110 @@ local function coords(ent: any): (number?, number?, number?)
     if ok then
         return x, y, z
     end
-    return nil
+    return nil, nil, nil
 end
 
 local function weather(key: string)
     local h = vise.joaat(key)
-    call("MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->", h, h, 0.0, true)
+    return call("MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->", h, h, 0.0, true)
 end
 
 local function natural_weather()
-    call("MISC::CLEAR_OVERRIDE_WEATHER", "->")
-    call("MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
-    call("MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
-    call("MISC::SET_WIND_SPEED", "f32->", -1.0)
-    call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 0, false)
+    local clear = call("MISC::CLEAR_OVERRIDE_WEATHER", "->")
+    local persist = call("MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+    local thaw = call("MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
+    return clear and persist and thaw
 end
 
-local function boom_near(ped: any, dist: number, kind: number, scale: number)
+local function wanted(level: number)
+    return function(ped, _, st)
+        local ok, previous = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
+        if not ok then
+            return false
+        end
+        st.wanted = previous
+        if level == 0 then
+            return call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", ped)
+        end
+        return call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, level)
+    end
+end
+
+local function restore_wanted(ped, _, st)
+    if st.wanted == nil then
+        return true
+    end
+    if st.wanted == 0 then
+        return call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", ped)
+    end
+    return call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, st.wanted)
+end
+
+local function save_clock(_, _, st)
+    local ok_h, h = call("CLOCK::GET_CLOCK_HOURS", "->i32")
+    local ok_m, m = call("CLOCK::GET_CLOCK_MINUTES", "->i32")
+    local ok_s, sec = call("CLOCK::GET_CLOCK_SECONDS", "->i32")
+    if not (ok_h and ok_m and ok_s) then
+        return false
+    end
+    st.clock = h * 3600 + m * 60 + sec
+    return true
+end
+
+local function set_clock(seconds: number)
+    local t = math.floor(seconds) % 86400
+    return call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", t // 3600, t // 60 % 60, t % 60, false)
+end
+
+local function restore_clock(_, _, st)
+    return st.clock == nil or set_clock(st.clock)
+end
+
+local function fixed_clock(hour: number)
+    return function(ped, veh, st)
+        return save_clock(ped, veh, st) and set_clock(hour * 3600)
+    end
+end
+
+local function time_scale(scale: number)
+    return function(_, _, st)
+        local ok, previous = call("MISC::_GET_SCRIPT_TIME_SCALE", "->f32")
+        if not ok then
+            return false
+        end
+        st.scale = previous
+        return call("MISC::SET_TIME_SCALE", "f32->", scale)
+    end
+end
+
+local function restore_time_scale(_, _, st)
+    return st.scale == nil or call("MISC::SET_TIME_SCALE", "f32->", st.scale)
+end
+
+local function on_foot(ped: any): boolean
+    local ok, result = call("PED::IS_PED_ON_FOOT", "h->b", ped)
+    return ok and result
+end
+
+local function pulse(st, elapsed: number, seconds: number): boolean
+    if elapsed < (st.next_pulse or 0) then
+        return false
+    end
+    st.next_pulse = elapsed + seconds
+    return true
+end
+
+local function boom_near(ped: any, dist: number, scale: number)
     local x, y, z = coords(ped)
     if not x then
         return
     end
     local a = math.random() * math.pi * 2
-    call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x + math.cos(a) * dist, y + math.sin(a) * dist, z, kind, scale, true, false, 0.5)
+    call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x + math.cos(a) * dist, y + math.sin(a) * dist, z, 0, scale, true, false, 0.5)
 end
 
 -- A spawn rule while the effect runs (VISE swaps the model of every ped or vehicle the game spawns).
-local function swap_spawns(kind: string, pool: { string }, chance: number): (any) -> ()
+local function swap_spawns(kind: string, pool: { string }, chance: number)
     return function(_, _, st)
         if vise.spawn.available() then
             local hashes = {}
@@ -91,10 +174,12 @@ local function swap_spawns(kind: string, pool: { string }, chance: number): (any
                 table.insert(hashes, vise.mm3_64(name)) -- GTA VI model keys are 64-bit MurmurHash3 of the name
             end
             local token = vise.spawn.add_rule({ kind = kind, action = "replace", replace_with = hashes, chance = chance })
-            if token then
+            if type(token) == "number" then
                 st.token = token
+                return true
             end
         end
+        return false
     end
 end
 
@@ -105,48 +190,51 @@ local function unswap(_, _, st)
 end
 
 local function crowd()
-    call("VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 2.0)
     call("PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 2.0)
 end
 
--- start(ped, veh, st), tick(ped, veh, st) every frame while active, stop(ped, veh, st); `st` is the effect's own
--- table for this run. `timed` effects last `duration`.
--- `needs_vehicle` effects are only picked while you drive.
+-- Stop handlers receive the original targets. Entity-only cleanup requires that
+-- target to still exist. World cleanup runs even when the player is unavailable.
 type Effect = {
     name: string,
     timed: boolean?,
     needs_vehicle: boolean?,
-    start: ((any, any?, any) -> ())?,
-    tick: ((any, any?, any) -> ())?,
-    stop: ((any, any?, any) -> ())?,
+    needs_on_foot: boolean?,
+    target: string?,
+    weight: number?,
+    limit: number?,
+    start: ((any, any?, any) -> any)?,
+    tick: ((any, any?, any, number) -> any)?,
+    stop: ((any, any?, any) -> any)?,
 }
 
 local EFFECTS: { Effect } = {
-    { name = "Wanted: 3 stars", start = function(ped) call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 3) end },
-    { name = "Wanted: 5 stars", start = function(ped) call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 5) end },
-    { name = "Never wanted", start = function(ped) call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", ped) end },
+    { name = "Wanted: 3 stars", timed = true, target = "ped", weight = 2, start = wanted(3), stop = restore_wanted },
+    { name = "Wanted: 5 stars", timed = true, target = "ped", weight = 1, limit = 10, start = wanted(5), stop = restore_wanted },
+    { name = "Heat off", timed = true, target = "ped", start = wanted(0), stop = restore_wanted },
     {
         name = "Cops look away",
+        target = "ped",
         timed = true,
-        start = function(ped) call("PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, true) end,
-        stop = function(ped) call("PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, false) end,
+        start = function(ped) return call("PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, true) end,
+        stop = function(ped) return call("PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, false) end,
     },
-    { name = "Close call", start = function(ped) boom_near(ped, 9.0, 0, 1.0) end },
+    { name = "Close call", weight = 1, start = function(ped) boom_near(ped, 12.0, 0.8) end },
     {
-        name = "Fireworks",
+        name = "Fireworks", weight = 1,
         timed = true,
-        tick = function(ped)
-            if math.random() < 0.04 then
-                boom_near(ped, 15.0 + math.random() * 15.0, 0, 0.6)
+        tick = function(ped, _, st, elapsed)
+            if pulse(st, elapsed, 2.0) then
+                boom_near(ped, 18.0 + math.random() * 12.0, 0.6)
             end
         end,
     },
     {
-        name = "Lightning storm",
+        name = "Lightning storm", weight = 1,
         timed = true,
-        start = function() weather("thunder") end,
-        tick = function(ped)
-            if math.random() < 0.02 then
+        start = function() return weather("thunder") end,
+        tick = function(ped, _, st, elapsed)
+            if pulse(st, elapsed, 4.0) then
                 local x, y, z = coords(ped)
                 if x then
                     local a = math.random() * math.pi * 2
@@ -158,64 +246,97 @@ local EFFECTS: { Effect } = {
         stop = natural_weather,
     },
     {
-        name = "Hurricane",
+        name = "Hurricane", weight = 1,
         timed = true,
         start = function()
-            weather("hurricane")
-            call("MISC::SET_WIND_SPEED", "f32->", 28.0)
-            call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 12, true)
+            return weather("hurricane")
         end,
         stop = natural_weather,
     },
-    { name = "Sunny day", start = function() weather("sunny") end },
-    { name = "Midnight", start = function() call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 0, 0, 0, false) end },
-    { name = "High noon", start = function() call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 12, 0, 0, false) end },
+    { name = "Sunny day", timed = true, start = function() return weather("sunny") end, stop = natural_weather },
+    { name = "Midnight", timed = true, start = fixed_clock(0), stop = restore_clock },
+    { name = "High noon", timed = true, start = fixed_clock(12), stop = restore_clock },
+    {
+        name = "Gale force",
+        timed = true,
+        weight = 2,
+        start = function() return call("MISC::SET_WIND_SPEED", "f32->", 18.0) end,
+        stop = function() return call("MISC::SET_WIND_SPEED", "f32->", -1.0) end,
+    },
+    {
+        name = "Fast forward",
+        timed = true,
+        weight = 2,
+        start = time_scale(1.35),
+        stop = restore_time_scale,
+    },
     {
         name = "Slow motion",
         timed = true,
-        start = function() call("MISC::SET_TIME_SCALE", "f32->", 0.4) end,
-        stop = function() call("MISC::SET_TIME_SCALE", "f32->", 1.0) end,
+        start = time_scale(0.4),
+        stop = restore_time_scale,
     },
     {
-        name = "Moon gravity",
+        name = "Moon gravity", weight = 1, limit = 8,
+        needs_on_foot = true,
+        target = "ped",
         timed = true,
-        start = function(ped) call("ENTITY::SET_ENTITY_HAS_GRAVITY", "h,b->", ped, false) end,
-        stop = function(ped) call("ENTITY::SET_ENTITY_HAS_GRAVITY", "h,b->", ped, true) end,
+        start = function(ped) return call("ENTITY::SET_ENTITY_HAS_GRAVITY", "h,b->", ped, false) end,
+        stop = function(ped) return call("ENTITY::SET_ENTITY_HAS_GRAVITY", "h,b->", ped, true) end,
     },
-    { name = "Yeet", start = function(ped) call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", ped, 0.0, 0.0, 22.0) end },
+    { name = "Yeet", weight = 1, start = function(ped) return call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", ped, 0.0, 0.0, 22.0) end },
     {
         name = "Invincible",
+        target = "ped",
         timed = true,
-        start = function(ped) call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", ped, true) end,
-        stop = function(ped) call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", ped, false) end,
+        start = function(ped, _, st)
+            local ok, damageable = call("ENTITY::GET_ENTITY_CAN_BE_DAMAGED", "h->b", ped)
+            if not ok then
+                return false
+            end
+            st.damageable = damageable
+            return call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED", "h,b->", ped, false)
+        end,
+        stop = function(ped, _, st)
+            return st.damageable == nil or call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED", "h,b->", ped, st.damageable)
+        end,
     },
     {
         name = "Infinite ammo",
+        target = "ped",
         timed = true,
-        start = function(ped) call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, true) end,
-        stop = function(ped) call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, false) end,
+        start = function(ped) return call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, true) end,
+        stop = function(ped) return call("WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, false) end,
     },
     {
         name = "Ghost",
+        target = "ped",
         timed = true,
-        start = function(ped) call("ENTITY::SET_ENTITY_ALPHA", "h,i32,b->", ped, 70, false) end,
-        stop = function(ped) call("ENTITY::RESET_ENTITY_ALPHA", "h->", ped) end,
+        start = function(ped, _, st)
+            local ok, alpha = call("ENTITY::GET_ENTITY_ALPHA", "h->i32", ped)
+            if not ok then
+                return false
+            end
+            st.alpha = alpha
+            return call("ENTITY::SET_ENTITY_ALPHA", "h,i32,b->", ped, 70, false)
+        end,
+        stop = function(ped, _, st)
+            return st.alpha == nil or call("ENTITY::SET_ENTITY_ALPHA", "h,i32,b->", ped, st.alpha, false)
+        end,
     },
     {
         name = "Sonic legs",
+        target = "ped",
         timed = true,
-        tick = function(ped) call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.45) end,
-        stop = function(ped) call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.0) end,
+        tick = function(ped) return call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.45) end,
+        stop = function(ped) return call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.0) end,
     },
     {
-        name = "Rush hour",
+        name = "Sidewalk rush",
         timed = true,
-        start = function() call("VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", 3.0) end,
         tick = function()
-            call("VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 3.0)
             call("PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 3.0)
         end,
-        stop = function() call("VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", 1.0) end,
     },
     {
         name = "Ghost town",
@@ -225,41 +346,49 @@ local EFFECTS: { Effect } = {
             call("PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", 0.0)
         end,
     },
-    { name = "Payday", start = function() call("VISE::_ADD_CASH", "u32,i64->i64", 0x96F2DE61, 5000) end },
     -- The world around you.
     {
-        name = "Tornado",
+        name = "Tornado", weight = 1, limit = 8,
         timed = true,
         start = function(ped, _, st)
             local x, y, z = coords(ped)
             local ok_f, fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", ped)
             if x and ok_f then
-                local ok, id = call("PED::CREATE_GRAVITY_WELL", "i32,h,f32,f32,f32,f32,f32,f32,b->i32", 0, ped, x + fx * 25.0, y + fy * 25.0, z, 40.0, 65.0, duration, true)
-                if ok then
+                local ok, id = call("PED::CREATE_GRAVITY_WELL", "i32,h,f32,f32,f32,f32,f32,f32,b->i32", 0, ped, x + fx * 25.0, y + fy * 25.0, z, 40.0, 65.0, st.length, true)
+                if ok and id >= 0 then
                     st.well = id
+                    return true
                 end
             end
+            return false
         end,
         stop = function(_, _, st)
             if st.well then
-                call("PED::_DELETE_GRAVITY_WELL", "i32,i32->", 0, st.well)
+                return call("PED::_DELETE_GRAVITY_WELL", "i32,i32->", 0, st.well)
             end
         end,
     },
     {
         name = "Mass panic",
         timed = true,
-        tick = function(ped) call("PLAYER::SET_ALL_NEUTRAL_RANDOM_PEDS_FLEE_THIS_FRAME", "h->", ped) end,
+        tick = function(ped) return call("PLAYER::SET_ALL_NEUTRAL_RANDOM_PEDS_FLEE_THIS_FRAME", "h->", ped) end,
     },
     {
-        name = "Gator invasion",
+        name = "Gator invasion", weight = 1,
         timed = true,
         start = swap_spawns("ped", { "a_c_alligator_01" }, 0.6),
         tick = crowd,
         stop = unswap,
     },
     {
-        name = "Tank traffic",
+        name = "Frog crossing",
+        timed = true,
+        weight = 2,
+        start = swap_spawns("ped", { "cra_frog_bullamerican_m_00", "cra_frog_treegreenamerican_m_00" }, 0.35),
+        stop = unswap,
+    },
+    {
+        name = "Tank traffic", weight = 1,
         timed = true,
         start = swap_spawns("vehicle", { "rhino", "apc", "brigade" }, 1.0),
         tick = crowd,
@@ -289,188 +418,253 @@ local EFFECTS: { Effect } = {
     {
         name = "Time warp",
         timed = true,
-        tick = function(_, _, st)
-            st.m = ((st.m or -1) + 1) % 1440
-            if not st.h then
-                local ok_h, h = call("CLOCK::GET_CLOCK_HOURS", "->i32")
-                local ok_m, m = call("CLOCK::GET_CLOCK_MINUTES", "->i32")
-                st.base = (ok_h and ok_m) and (h * 60 + m) or 0
-                st.h = true
+        start = save_clock,
+        tick = function(_, _, st, elapsed)
+            if pulse(st, elapsed, 0.25) then
+                return set_clock(st.clock + elapsed * 360)
             end
-            local t = (st.base + st.m * 2) % 1440
-            call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", t // 60, t % 60, 0, false)
         end,
+        stop = restore_clock,
     },
     {
         name = "Rough seas",
         timed = true,
-        start = function() call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 12, true) end,
-        stop = function() call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 0, false) end,
+        start = function() return call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 12, true) end,
+        stop = function() return call("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", -1, true) end,
     },
     -- Driving only.
-    { name = "Nitro kick", needs_vehicle = true, start = function(_, veh) call("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", veh, 55.0, false) end },
-    { name = "Bunny hop", needs_vehicle = true, start = function(_, veh) call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, 0.0, 0.0, 14.0) end },
-    { name = "Car repaired", needs_vehicle = true, start = function(_, veh) call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh) end },
+    { name = "Nitro kick", needs_vehicle = true, start = function(_, veh) return call("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", veh, 55.0, false) end },
+    { name = "Bunny hop", needs_vehicle = true, start = function(_, veh) return call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, 0.0, 0.0, 14.0) end },
+    { name = "Car repaired", needs_vehicle = true, start = function(_, veh) return call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh) end },
     {
-        name = "Engine failure",
+        name = "Engine failure", weight = 1, limit = 8,
         timed = true,
         needs_vehicle = true,
-        tick = function(_, veh)
-            if veh then
-                call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, false, true, true)
+        target = "vehicle",
+        start = function(_, veh, st)
+            local ok, running = call("VEHICLE::GET_IS_VEHICLE_ENGINE_RUNNING", "h->b", veh)
+            if not ok then
+                return false
             end
+            st.engine_running = running
+            return call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, false, true, true)
         end,
-        stop = function(_, veh)
-            if veh then
-                call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
-            end
+        tick = function(_, veh)
+            return call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, false, true, true)
+        end,
+        stop = function(_, veh, st)
+            return st.engine_running == nil
+                or call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, st.engine_running, true, false)
         end,
     },
     {
-        name = "Floaty car",
+        name = "Floaty car", weight = 1, limit = 8,
+        target = "vehicle",
         timed = true,
         needs_vehicle = true,
-        start = function(_, veh) call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", veh, false) end,
+        start = function(_, veh) return call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", veh, false) end,
         stop = function(_, veh)
             if veh then
-                call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", veh, true)
+                return call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", veh, true)
             end
         end,
     },
 }
 
-local function is_active(e: Effect): boolean
-    for _, a in active do
-        if a.effect == e then
-            return true
+
+type Run = {
+    effect: Effect,
+    ped: any,
+    vehicle: any?,
+    left: number,
+    state: any,
+    stopping: boolean,
+}
+
+local active: Run? = nil
+
+local function stop_active(): boolean
+    local run = active
+    if not run then
+        return true
+    end
+    run.stopping = true
+    local stop = run.effect.stop
+    if stop then
+        local exists: boolean? = true
+        if run.effect.target == "ped" then
+            exists = entity_exists(run.ped)
+        elseif run.effect.target == "vehicle" then
+            exists = entity_exists(run.vehicle)
+        end
+        if exists == nil then
+            return false
+        end
+        if exists then
+            local ok, result = pcall(stop, run.ped, run.vehicle, run.state)
+            if not ok or result == false then
+                return false
+            end
         end
     end
-    return false
+    active = nil
+    return true
 end
 
-local function pick(in_vehicle: boolean): Effect?
+local function weighted_pick(roll: number, driving: boolean, exclude: string?, also_exclude: string?): Effect?
     local pool = {}
-    for _, e in EFFECTS do
-        if (in_vehicle or not e.needs_vehicle) and not table.find(recent, e.name) and not is_active(e) then
-            table.insert(pool, e)
+    local total = 0
+    for _, effect in EFFECTS do
+        if (driving or not effect.needs_vehicle) and effect.name ~= exclude and effect.name ~= also_exclude then
+            total += effect.weight or 4
+            table.insert(pool, { effect = effect, ceiling = total })
         end
     end
-    if #pool == 0 then
-        return nil
-    end
-    return pool[math.random(#pool)]
-end
-
-local function stop_all()
-    local ped = player()
-    for _, a in active do
-        if a.effect.stop and ped then
-            a.effect.stop(ped, a.vehicle, a.st)
+    for _, entry in pool do
+        if roll * total < entry.ceiling then
+            return entry.effect
         end
-    end
-    active = {}
-end
-
--- Milliseconds since 1970 from the game's clock, or nil (the native is in VISE's list but not yet verified).
-local function posix_ms(): number?
-    local ok, v = call("NETWORK::_GET_POSIX_TIME_MS", "->u64")
-    local n = ok and tonumber(v) or nil
-    if n and n > 1.6e12 then -- after 2020: a real clock
-        return n
     end
     return nil
 end
 
--- The same effect for the same time slot on every PC: a fixed mix of the slot number, never Luau's own random.
-local function effect_for_slot(slot: number): Effect
+local function slot_roll(slot: number): number
     local h = bit32.bxor(slot % 4294967296, 0x9E3779B9)
     h = bit32.bxor(h, bit32.rshift(h, 16))
-    h = ((h % 65536) * 0x45D9F3B + bit32.rshift(h, 16)) % 4294967296 -- stays below 2^53: exact on every PC
-    h = bit32.bxor(h, bit32.rshift(h, 16))
-    return EFFECTS[h % #EFFECTS + 1]
+    h = ((h % 65536) * 0x45D9F3B + bit32.rshift(h, 16)) % 4294967296
+    return bit32.bxor(h, bit32.rshift(h, 16)) / 4294967296
 end
 
-local function trigger(chosen: Effect?)
-    local ped = player()
-    if not ped then
+local function effect_for_slot(slot: number): Effect?
+    if slot % 2 == 0 then
+        return weighted_pick(slot_roll(slot), true, nil, nil)
+    end
+    -- Odd slots exclude both adjacent even slots. Every client can join mid-cycle
+    -- and get the same sequence without storing another client's history.
+    local before = weighted_pick(slot_roll(slot - 1), true, nil, nil)
+    local after = weighted_pick(slot_roll(slot + 1), true, nil, nil)
+    return weighted_pick(slot_roll(slot), true, before and before.name, after and after.name)
+end
+
+local function posix_ms(): number?
+    local ok, value = call("NETWORK::_GET_POSIX_TIME_MS", "->u64")
+    if not ok then
+        return nil
+    end
+    local ms = if type(value) == "string" then tonumber(string.sub(value, 3), 16) else value
+    if type(ms) == "number" and ms > 1.6e12 and ms < math.huge then
+        return ms
+    end
+    return nil
+end
+
+local function notify(message: string)
+    banner, banner_left = message, 4.0
+end
+
+local function trigger(effect: Effect?, ped: any, veh: any?)
+    if not effect or effect.name == last_effect then
         return
     end
-    local veh = vehicle(ped)
-    local e = chosen or pick(veh ~= nil)
-    if not e then
+    if effect.needs_vehicle and not veh then
+        notify(effect.name .. " (requires driving)")
         return
     end
-    if e.needs_vehicle and not veh then
-        banner, banner_left = e.name .. " (missed: on foot)", 4.0
+    if effect.needs_on_foot and not on_foot(ped) then
+        notify(effect.name .. " (requires being on foot)")
         return
     end
-    if is_active(e) then
+    if not stop_active() then
         return
     end
-    table.insert(recent, e.name)
-    if #recent > 6 then
-        table.remove(recent, 1)
+    local length = math.min(if synced and not sync_failed then SYNC_DURATION else duration, effect.limit or math.huge)
+    local state = { length = length }
+    if effect.timed then
+        active = { effect = effect, ped = ped, vehicle = veh, left = length, state = state, stopping = false }
     end
-    local st = {}
-    if e.start then
-        e.start(ped, veh, st)
+    if effect.start then
+        local ok, result = pcall(effect.start, ped, veh, state)
+        if not ok or result == false then
+            stop_active()
+            notify(effect.name .. " unavailable")
+            return
+        end
     end
-    if e.timed then
-        -- The vehicle is kept so the effect is undone on that car even after you leave it.
-        table.insert(active, { effect = e, left = if synced then SYNC_DURATION else duration, vehicle = veh, st = st })
+    last_effect = effect.name
+    if not effect.timed then
+        notify(effect.name)
     end
-    banner, banner_left = e.name, 4.0
-    vise.log("chaos_mod: " .. e.name)
+    vise.log("chaos_mod: " .. effect.name)
+end
+
+local function set_enabled(value: boolean)
+    enabled = value
+    vise.storage.set("enabled", enabled)
+    if not enabled then
+        restore_requested = true
+    end
+    notify(if enabled then "Chaos on" else "Chaos off")
 end
 
 vise.on_tick(function(dt: number)
     if vise.input.just_pressed(KEY_TOGGLE) then
-        enabled = not enabled
-        vise.storage.set("enabled", enabled)
-        banner, banner_left = enabled and "Chaos on" or "Chaos off", 2.5
-        if not enabled and vise.native.available() then
-            stop_all()
-        end
+        set_enabled(not enabled)
     end
-    banner_left = math.max(0.0, banner_left - dt)
-    if not enabled or not vise.native.available() then
+    banner_left = math.max(0, banner_left - dt)
+    waiting = not vise.native.available()
+    if waiting then
         return
     end
+    if restore_requested or not enabled then
+        restore_requested = not stop_active()
+        until_next, last_slot = interval, nil
+        return
+    end
+
     local ped = player()
-    if not ped then
-        return
-    end
-    for i = #active, 1, -1 do
-        local a = active[i]
-        a.left -= dt
-        if a.left <= 0 then
-            if a.effect.stop then
-                a.effect.stop(ped, a.vehicle, a.st)
+    local veh = if ped then vehicle(ped) else nil
+    waiting = ped == nil
+    local run = active
+    if run then
+        run.left = math.max(0, run.left - dt)
+        if run.stopping or run.left == 0 or ped ~= run.ped
+            or (run.effect.target == "vehicle" and veh ~= run.vehicle)
+            or (run.effect.needs_on_foot and not on_foot(ped)) then
+            if not stop_active() then
+                return
             end
-            table.remove(active, i)
-        elseif a.effect.tick then
-            a.effect.tick(ped, a.vehicle, a.st)
+        elseif run.effect.tick then
+            local ok, result = pcall(run.effect.tick, run.ped, run.vehicle, run.state, run.state.length - run.left)
+            if not ok or result == false then
+                stop_active()
+                notify(run.effect.name .. " interrupted")
+                return
+            end
         end
     end
+
     if synced and not sync_failed then
         local now = posix_ms()
-        if not now then
-            sync_failed = true
-            banner, banner_left = "Same chaos: no game clock here, playing solo", 6.0
+        if now then
+            local slot = math.floor(now / (SYNC_INTERVAL * 1000))
+            until_next = (slot + 1) * SYNC_INTERVAL - now / 1000
+            local previous = last_slot
+            last_slot = slot
+            if ped and previous and slot > previous then
+                trigger(effect_for_slot(slot), ped, veh)
+            end
             return
         end
-        local slot = math.floor(now / (SYNC_INTERVAL * 1000))
-        until_next = (slot + 1) * SYNC_INTERVAL - now / 1000
-        if last_slot and slot ~= last_slot then
-            trigger(effect_for_slot(slot))
-        end
-        last_slot = slot
-        return
-    end
-    until_next -= dt
-    if until_next <= 0 then
+        sync_failed = true
         until_next = interval
-        trigger()
+        notify("Synced clock unavailable. Playing solo.")
+    end
+    if ped then
+        until_next -= dt
+        if until_next <= 0 then
+            until_next = interval
+            trigger(weighted_pick(math.random(), veh ~= nil, last_effect, nil), ped, veh)
+        end
     end
 end)
 
@@ -479,17 +673,28 @@ vise.ui.on_hud(function()
         return
     end
     local x, y, w = 24, 24, 360
+    local row = y
     if enabled then
-        vise.ui.draw_rect(x, y, w, 8, 0.08, 0.08, 0.10, 0.75, 3.0)
-        vise.ui.draw_rect(x, y, w * math.clamp(1 - until_next / (if synced and not sync_failed then SYNC_INTERVAL else interval), 0, 1), 8, 0.95, 0.25, 0.35, 0.95, 3.0)
-        local row = y + 16
-        for _, a in active do
-            vise.ui.draw_text(x, row, string.format("%s  %ds", a.effect.name, math.ceil(a.left)), 1, 1, 1, 0.9)
+        local window = if synced and not sync_failed then SYNC_INTERVAL else interval
+        local label = if synced and not sync_failed then "Next synced effect" else "Next effect"
+        local countdown = string.format("%s  %ds", label, math.ceil(math.max(0, until_next)))
+        if waiting then
+            countdown = "Chaos waiting for gameplay"
+        end
+        vise.ui.draw_text(x, row, countdown, 1, 1, 1, 1)
+        row += 22
+        vise.ui.draw_rect(x, row, w, 8, 0.08, 0.08, 0.10, 0.75, 3.0)
+        vise.ui.draw_rect(x, row, w * math.clamp(1 - until_next / window, 0, 1), 8, 0.95, 0.25, 0.35, 0.95, 3.0)
+        row += 16
+        local run = active
+        if run then
+            local status = if run.stopping then "restoring" else string.format("%ds left", math.ceil(run.left))
+            vise.ui.draw_text(x, row, run.effect.name .. "  " .. status, 1, 0.85, 0.2, 1)
             row += 20
         end
     end
     if banner_left > 0 then
-        vise.ui.draw_text(x, y + 16 + #active * 20 + 6, banner, 1.0, 0.85, 0.2, math.min(1.0, banner_left))
+        vise.ui.draw_text(x, row, banner, 1, 0.85, 0.2, math.min(1, banner_left))
     end
 end)
 
@@ -497,8 +702,7 @@ vise.ui.on_menu(function()
     vise.ui.window("Chaos Mod", function()
         local on, changed = vise.ui.checkbox("Chaos on (F6)", enabled)
         if changed then
-            enabled = on
-            vise.storage.set("enabled", enabled)
+            set_enabled(on)
         end
         local iv, c1 = vise.ui.slider_int("Seconds between effects", interval, 10, 120)
         if c1 then
@@ -514,9 +718,10 @@ vise.ui.on_menu(function()
         local sy, c3 = vise.ui.checkbox("Same chaos as other players (every 30 s)", synced)
         if c3 then
             synced, sync_failed, last_slot = sy, false, nil
+            restore_requested = true
             vise.storage.set("synced", synced)
         end
-        if not synced and vise.ui.button("Trigger one now") then
+        if enabled and (not synced or sync_failed) and vise.ui.button("Trigger one now") then
             until_next = 0
         end
         vise.ui.text(string.format("%d effects", #EFFECTS))
@@ -524,11 +729,12 @@ vise.ui.on_menu(function()
 end)
 
 vise.events.on("vise.mods.restore_all", function()
-    stop_all()
+    restore_requested = true
 end)
 
+-- VISE dispatches reload/removal unload handlers in its native-safe tick context.
 vise.on_unload(function(reason: string)
-    if reason ~= "shutdown" then
-        stop_all()
+    if reason ~= "shutdown" and not stop_active() then
+        vise.log("chaos_mod: could not restore the active effect during unload")
     end
 end)
