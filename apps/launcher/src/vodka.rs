@@ -15,6 +15,13 @@ pub fn exe() -> Option<PathBuf> {
     named.into_iter().chain(beside).find(|p| p.is_file())
 }
 
+/// The co-op build (`vodka-coop\vodka.exe` beside the `vodka` folder): VODKA with vyksav/4PlayersCoop's host
+/// changes, its ScriptHook VI core and co-op plugin in `vodka-coop\runtime\shvi`. Its own folder keeps VISE's
+/// `xinput1_4.dll` out of co-op sessions.
+pub fn coop_exe(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.parent()?.join("vodka-coop").join("vodka.exe")).filter(|p| p.is_file())
+}
+
 /// The D3D12 Agility SDK VODKA was built against is beside it (without it the game does not start).
 pub fn has_d3d12(exe: &Path) -> bool {
     exe.parent().is_some_and(|d| d.join("D3D12").join("D3D12Core.dll").is_file())
@@ -44,7 +51,8 @@ pub fn get_runtimes_command(exe: &Path, nvidia: bool) -> Command {
 pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     let game_dir = cfg.game_dir.as_ref().ok_or("no game folder")?;
     let dir = exe.parent().ok_or("vodka.exe has no folder")?;
-    let mut cmd = Command::new(exe);
+    let run = if cfg.coop { coop_exe(exe).ok_or("the co-op build (vodka-coop\\vodka.exe) is not in this folder")? } else { exe.to_path_buf() };
+    let mut cmd = Command::new(&run);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().to_ascii_uppercase().starts_with("LARP_") {
             cmd.env_remove(k);
@@ -58,7 +66,22 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     if has_dlss(exe) {
         cmd.env("LARP_DLSS_PATH", dir.join("dlss")).env("LARP_STREAMLINE_DIR", dir.join("streamline"));
     }
-    cmd.current_dir(dir);
+    if cfg.coop {
+        let coop_dir = run.parent().ok_or("no co-op folder")?;
+        // The Agility SDK loads from beside the exe only; shaders, DLSS and Streamline are shared with `vodka`.
+        let d3d12 = coop_dir.join("D3D12");
+        std::fs::create_dir_all(&d3d12).map_err(|e| e.to_string())?;
+        for f in std::fs::read_dir(dir.join("D3D12")).map_err(|e| format!("D3D12 runtime: {e}"))?.flatten() {
+            std::fs::copy(f.path(), d3d12.join(f.file_name())).map_err(|e| e.to_string())?;
+        }
+        cmd.env("VICTORY_SCRIPTHOOK", "1")
+            .env("VICTORY_SCRIPTHOOK_DIR", coop_dir.join("runtime"))
+            .env("LARP_NO_MODS", "1")
+            .env("LARP_SHADER_REPLACE", dir.join("shader-replace"))
+            .current_dir(coop_dir);
+    } else {
+        cmd.current_dir(dir);
+    }
     Ok(cmd)
 }
 
@@ -78,5 +101,27 @@ mod tests {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args[0], "run");
         assert_eq!(args.last().unwrap(), "--execute");
+    }
+
+    #[test]
+    fn coop_runs_the_coop_build_with_scripthook_and_its_own_d3d12() {
+        let root = std::env::temp_dir().join(format!("vsp-coop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in [r"vodka\vodka.exe", r"vodka\D3D12\D3D12Core.dll", r"vodka-coop\vodka.exe"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        let exe = root.join(r"vodka\vodka.exe");
+        let cfg = Config { game_dir: Some(PathBuf::from(r"D:\Game")), coop: true, ..Config::default() };
+        let cmd = play_command(&exe, &cfg).unwrap();
+        assert_eq!(cmd.get_program(), root.join(r"vodka-coop\vodka.exe"));
+        let env = |k: &str| cmd.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
+        assert_eq!(env("VICTORY_SCRIPTHOOK"), Some("1".into()));
+        assert_eq!(env("VICTORY_SCRIPTHOOK_DIR"), Some(root.join(r"vodka-coop\runtime")));
+        assert_eq!(env("LARP_SHADER_REPLACE"), Some(root.join(r"vodka\shader-replace")));
+        assert!(root.join(r"vodka-coop\D3D12\D3D12Core.dll").is_file());
+        std::fs::remove_file(root.join(r"vodka-coop\vodka.exe")).unwrap();
+        assert!(play_command(&exe, &cfg).is_err(), "co-op on but its build missing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -729,7 +729,16 @@ impl App {
                     Some(d) if vise::installed(d).is_some() => "VISE off",
                     _ => "no mod menu",
                 };
+                let mods = if self.cfg.coop { "co-op: no VISE" } else { mods };
                 ui.label(RichText::new(format!("{console} · picture, DLSS and frame generation: F10 in the game · {mods}")).color(theme::TEXT_DIM));
+                if self.vodka_exe.as_deref().and_then(vodka::coop_exe).is_some()
+                    && ui
+                        .add_enabled(!busy, egui::Checkbox::new(&mut self.cfg.coop, "Co-op: 2-4 players on this PC (4PlayersCoop)"))
+                        .on_hover_text("vyksav/4PlayersCoop, ported to VODKA. One screen, a controller each (player 1 may use keyboard and mouse). P2 joins with F8 or RB + D-pad Left, then P2 > Create P2. Same saves as solo; VISE stays off.")
+                        .changed()
+                {
+                    self.cfg.save();
+                }
             }
         });
         ui.add_space(8.0);

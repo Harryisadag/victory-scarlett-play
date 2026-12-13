@@ -179,6 +179,8 @@ pub struct Config {
     pub check_updates: bool,
     /// Every save is zipped into `save-backups` before each Play (the newest 10 kept).
     pub backup_saves: bool,
+    /// VODKA only: 2-4 player local co-op (vyksav/4PlayersCoop, ported) from `vodka-coop\vodka.exe`; no VISE then.
+    pub coop: bool,
 }
 
 impl Default for Config {
@@ -205,6 +207,7 @@ impl Default for Config {
             setup_done_for: None,
             check_updates: true,
             backup_saves: true,
+            coop: false,
         }
     }
 }
