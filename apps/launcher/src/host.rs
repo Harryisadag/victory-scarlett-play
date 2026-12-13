@@ -98,6 +98,8 @@ fn server_json(name: &str, password: &str) -> serde_json::Value {
         "world": { "time": "12:00", "speed": 30, "weather": "sunny" },
         // Shared traffic (SixM): the first player's game sends its nearby cars, the others show copies of them.
         "traffic": true,
+        // Real damage between players (SixM).
+        "pvp": true,
     })
 }
 
