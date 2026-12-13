@@ -100,6 +100,8 @@ fn server_json(name: &str, password: &str) -> serde_json::Value {
         "traffic": true,
         // Real damage between players (SixM).
         "pvp": true,
+        // Races made in game with /race new, kept next to server.json.
+        "races": "races.json",
     })
 }
 
