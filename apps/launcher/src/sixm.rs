@@ -48,9 +48,10 @@ pub fn online(vodka_dir: &Path, on: bool) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     let hook = vicehook().ok_or("online play needs sixm\\vicehook\\ViceHook.dll beside the launcher")?;
-    let plugin = [vodka_dir.join("plugins").join(PLUGIN), vodka_dir.join("plugins").join(".disabled").join(PLUGIN)]
+    // The launcher's own copy first: an update replaces it, while `plugins\\` keeps whatever was installed first.
+    let plugin = bundled()
         .into_iter()
-        .chain(bundled())
+        .chain([vodka_dir.join("plugins").join(PLUGIN), vodka_dir.join("plugins").join(".disabled").join(PLUGIN)])
         .find(|p| p.is_file())
         .ok_or("SixM.asi is not installed")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
