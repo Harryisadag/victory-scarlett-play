@@ -13,8 +13,8 @@
 #   -RtTree <folder>   a checkout of branch engine-rt (default: a worktree ..\vsp-engine-rt, made if missing)
 #   -VodkaTree <folder> a clean checkout of github.com/skuza-oss/vodka at a release tag (default: ..\ext\vodka); GPL-3
 #                       asks that the release name the exact source, so an untagged or changed checkout is refused
-#   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (default: ..\ext\whiskey-dl\src\Whiskey-0.1.1,
-#                       skipped when missing); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
+#   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (only when given;
+#                       off by default); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
 param([switch] $Publish, [string] $Relay = $(if ($env:VSP_RELAY) { $env:VSP_RELAY } else { 'https://victory-scarlett-relay.htspam1.workers.dev' }), [string] $Notes = '',
     [string] $RtTree = '', [string] $VodkaTree = '', [string] $WhiskeyTree = '')
 $ErrorActionPreference = 'Stop'
@@ -71,9 +71,8 @@ Pop-Location
 if (-not $ok) { throw 'VODKA build failed' }
 
 # Whiskey (a VODKA fork, GPL-3; source only as a release zip, no git history), the same way, when its source is here.
-if (-not $WhiskeyTree) { $WhiskeyTree = Join-Path (Split-Path $root) 'ext\whiskey-dl\src\Whiskey-0.1.1' }
 $whiskeyTarget = "$target-whiskey"
-$whiskey = Test-Path (Join-Path $WhiskeyTree 'apps\larp\Cargo.toml')
+$whiskey = $WhiskeyTree -and (Test-Path (Join-Path $WhiskeyTree 'apps\larp\Cargo.toml'))
 if ($whiskey) {
     $whiskeyVersion = (Select-String -Path (Join-Path $WhiskeyTree 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
     Push-Location $WhiskeyTree
