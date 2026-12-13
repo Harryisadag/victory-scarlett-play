@@ -107,7 +107,7 @@ $zip = Join-Path $root "dist\victory-scarlett-play-$version.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 # Windows' tar (bsdtar) writes a standard zip with '/' separators (PowerShell 5.1's Compress-Archive writes '\').
 Push-Location $stageRoot
-tar -a -c -f $zip victory-scarlett-play
+& "$env:SystemRoot\System32\tar.exe" -a -c -f $zip victory-scarlett-play
 $ok = $LASTEXITCODE -eq 0
 Pop-Location
 if (-not $ok) { throw 'zip failed' }
