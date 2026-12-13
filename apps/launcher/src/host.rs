@@ -175,9 +175,14 @@ fn playit(children: &Mutex<Vec<Child>>, state: &Mutex<State>) -> Result<(), Stri
             st.step = "Hosting over playit.gg".into();
             return Ok(());
         }
+        if run["account_status"] == "email-not-verified" {
+            let _ = Command::new("explorer").arg("https://playit.gg/account").spawn();
+            return Err("playit needs your email verified before it gives an address: open the email playit sent you (or playit.gg/account), verify, then Start hosting again".into());
+        }
         let pending = run["pending"].as_array().is_some_and(|p| !p.is_empty());
         if !created && !pending {
-            api(Some(&secret), "/tunnels/create", tunnel_request())?;
+            let agent = run["agent_id"].as_str().ok_or("playit sent no agent id")?;
+            api(Some(&secret), "/tunnels/create", tunnel_request(agent))?;
             created = true;
         }
         std::thread::sleep(Duration::from_secs(3));
@@ -214,13 +219,15 @@ fn claim(state: &Mutex<State>) -> Result<String, String> {
     Err("playit: not approved within 10 minutes".into())
 }
 
-fn tunnel_request() -> serde_json::Value {
+fn tunnel_request(agent_id: &str) -> serde_json::Value {
+    // playit refuses "default" origins for self-managed agents and a custom tunnel without a description.
     serde_json::json!({
         "name": "SixM",
+        "tunnel_description": "SixM free-roam game server",
         "tunnel_type": null,
         "port_type": "udp",
         "port_count": 1,
-        "origin": {"type": "default", "data": {"local_ip": "127.0.0.1", "local_port": PORT}},
+        "origin": {"type": "agent", "data": {"agent_id": agent_id, "local_ip": "127.0.0.1", "local_port": PORT}},
         "enabled": true,
         "alloc": null,
         "firewall_id": null,
@@ -268,8 +275,10 @@ mod tests {
 
     #[test]
     fn requests_have_playits_shapes() {
-        let t = tunnel_request();
-        assert_eq!(t["origin"]["type"], "default");
+        let t = tunnel_request("5c3cd149-7b97-45b0-af9a-dddaccc602a9");
+        assert_eq!(t["origin"]["type"], "agent");
+        assert_eq!(t["origin"]["data"]["agent_id"], "5c3cd149-7b97-45b0-af9a-dddaccc602a9");
+        assert!(t["tunnel_description"].is_string());
         assert_eq!(t["origin"]["data"]["local_port"], 7788);
         assert_eq!(t["port_type"], "udp");
         let s = server_json(" ", "pw");
