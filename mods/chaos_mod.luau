@@ -82,26 +82,6 @@ local function boom_near(ped: any, dist: number, kind: number, scale: number)
     call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x + math.cos(a) * dist, y + math.sin(a) * dist, z, kind, scale, true, false, 0.5)
 end
 
--- Up to `n` vehicles near you other than your own (sampled with GET_CLOSEST_VEHICLE around you).
-local function nearby_vehicles(ped: any, own: any?, n: number): { any }
-    local x, y, z = coords(ped)
-    local found = {}
-    if not x then
-        return found
-    end
-    for _ = 1, n * 3 do
-        local a, d = math.random() * math.pi * 2, 8.0 + math.random() * 45.0
-        local ok, v = call("VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h", x + math.cos(a) * d, y + math.sin(a) * d, z, 20.0, 0, 70)
-        if ok and vise.native.handle_valid(v) and v ~= own and not table.find(found, v) then
-            table.insert(found, v)
-            if #found >= n then
-                break
-            end
-        end
-    end
-    return found
-end
-
 -- A spawn rule while the effect runs (VISE swaps the model of every ped or vehicle the game spawns).
 local function swap_spawns(kind: string, pool: { string }, chance: number): (any) -> ()
     return function(_, _, st)
@@ -263,68 +243,6 @@ local EFFECTS: { Effect } = {
         stop = function(_, _, st)
             if st.well then
                 call("PED::_DELETE_GRAVITY_WELL", "i32,i32->", 0, st.well)
-            end
-        end,
-    },
-    {
-        name = "Traffic takes flight",
-        start = function(ped, veh)
-            for _, v in nearby_vehicles(ped, veh, 8) do
-                call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, 18.0)
-            end
-        end,
-    },
-    {
-        name = "Exploding traffic",
-        start = function(ped, veh)
-            for _, v in nearby_vehicles(ped, veh, 3) do
-                local x, y, z = coords(v)
-                if x then
-                    call("FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", x, y, z, 0, 1.0, true, false, 0.4)
-                end
-            end
-        end,
-    },
-    {
-        name = "Zero-g traffic",
-        timed = true,
-        start = function(ped, veh, st)
-            st.cars = nearby_vehicles(ped, veh, 10)
-            for _, v in st.cars do
-                call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", v, false)
-                call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, 3.0)
-            end
-        end,
-        stop = function(_, _, st)
-            for _, v in st.cars or {} do
-                call("VEHICLE::SET_VEHICLE_GRAVITY", "h,b->", v, true)
-            end
-        end,
-    },
-    {
-        name = "Traffic freeze",
-        timed = true,
-        start = function(ped, veh, st)
-            st.cars = nearby_vehicles(ped, veh, 12)
-            for _, v in st.cars do
-                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", v, true)
-            end
-        end,
-        stop = function(_, _, st)
-            for _, v in st.cars or {} do
-                call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", v, false)
-            end
-        end,
-    },
-    {
-        name = "Road rage",
-        timed = true,
-        tick = function(ped, veh, st)
-            st.t = (st.t or 0) + 1
-            if st.t % 90 == 1 then
-                for _, v in nearby_vehicles(ped, veh, 6) do
-                    call("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", v, 40.0, false)
-                end
             end
         end,
     },
