@@ -391,6 +391,8 @@ Crash files (in the logs folder): {}", crashes.iter().filter_map(|p| p.file_name
             _ => {}
         }
         if let Some(r) = action {
+            // The hosted server and relay run from this folder, and Windows won't replace a running program.
+            self.hosting = None;
             let slot = Arc::new(Mutex::new((0.0f32, None)));
             let s = slot.clone();
             std::thread::spawn(move || {

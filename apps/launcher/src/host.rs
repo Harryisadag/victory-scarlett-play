@@ -41,6 +41,7 @@ impl Drop for Hosting {
     fn drop(&mut self) {
         for c in self.children.lock().unwrap().iter_mut() {
             let _ = c.kill();
+            let _ = c.wait();
         }
     }
 }
