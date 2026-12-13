@@ -28,6 +28,28 @@ pub fn whiskey_exe(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join("whiskey.exe")).filter(|p| p.is_file())
 }
 
+/// TrueKeys (github.com/FiveNine/truekeys, GPL-3, built from source): `truekeys\` beside the `vodka` folder.
+pub fn truekeys_dir(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.parent()?.join("truekeys")).filter(|d| d.join("truekeys.dll").is_file())
+}
+
+const FFX_LOADER: &str = "amd_fidelityfx_loader_xbox.dll";
+
+/// TrueKeys' installer swaps the game's FidelityFX loader for itself; here that happens in `overlay` instead, which
+/// our VODKA loads title DLLs from first (`LARP_TITLE_OVERLAY`), so the game folder is only read. The player's
+/// `truekeys.ini` there is kept.
+pub fn prepare_truekeys(bundle: &Path, game_dir: &Path, overlay: &Path) -> Result<(), String> {
+    let copy = |from: PathBuf, to: &str| std::fs::copy(&from, overlay.join(to)).map(drop).map_err(|e| format!("TrueKeys: {}: {e}", from.display()));
+    std::fs::create_dir_all(overlay).map_err(|e| e.to_string())?;
+    copy(game_dir.join(FFX_LOADER), "amd_fidelityfx_loader_xbox_original.dll")?;
+    copy(bundle.join("truekeys.dll"), FFX_LOADER)?;
+    copy(bundle.join("input_icons_truekeys.gfx"), "input_icons_truekeys.gfx")?;
+    if !overlay.join("truekeys.ini").is_file() {
+        copy(bundle.join("truekeys.ini"), "truekeys.ini")?;
+    }
+    Ok(())
+}
+
 /// The D3D12 Agility SDK VODKA was built against is beside it (without it the game does not start).
 pub fn has_d3d12(exe: &Path) -> bool {
     exe.parent().is_some_and(|d| d.join("D3D12").join("D3D12Core.dll").is_file())
@@ -84,6 +106,17 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     if has_dlss(exe) {
         cmd.env("LARP_DLSS_PATH", dir.join("dlss")).env("LARP_STREAMLINE_DIR", dir.join("streamline"));
     }
+    let truekeys = if !cfg.coop && cfg.truekeys {
+        let bundle = truekeys_dir(exe).ok_or("TrueKeys (truekeys\\truekeys.dll) is not in this folder")?;
+        let overlay = config::home().join("truekeys");
+        prepare_truekeys(&bundle, game_dir, &overlay)?;
+        // VODKA's own keyboard mode off (TrueKeys drives the game's actions); mouse through the game window, as
+        // VODKA's launcher does for TrueKeys. TrueKeys finds its ini in the current folder.
+        cmd.env("LARP_TITLE_OVERLAY", &overlay).env("LARP_MNK", "0").env("LARP_MOUSE_RAW_THREAD", "0");
+        Some(overlay)
+    } else {
+        None
+    };
     if !cfg.coop && crate::sixm::installed(dir) {
         crate::sixm::write_connect(dir, &cfg.sixm_server, &cfg.sixm_name, &cfg.sixm_password)?;
     }
@@ -101,7 +134,7 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
             .env("LARP_SHADER_REPLACE", dir.join("shader-replace"))
             .current_dir(coop_dir);
     } else {
-        cmd.current_dir(dir);
+        cmd.current_dir(truekeys.as_deref().unwrap_or(dir));
     }
     Ok(cmd)
 }
@@ -143,6 +176,24 @@ mod tests {
         assert!(root.join(r"vodka-coop\D3D12\D3D12Core.dll").is_file());
         std::fs::remove_file(root.join(r"vodka-coop\vodka.exe")).unwrap();
         assert!(play_command(&exe, &cfg).is_err(), "co-op on but its build missing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn truekeys_stands_in_for_the_loader_in_the_overlay_and_keeps_the_players_ini() {
+        let root = std::env::temp_dir().join(format!("vsp-truekeys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bundle, game, overlay) = (root.join("truekeys"), root.join("game"), root.join("overlay"));
+        for (d, f, b) in [(&bundle, "truekeys.dll", "tk"), (&bundle, "input_icons_truekeys.gfx", "gfx"), (&bundle, "truekeys.ini", "default"), (&game, FFX_LOADER, "ffx")] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join(f), b).unwrap();
+        }
+        std::fs::create_dir_all(&overlay).unwrap();
+        std::fs::write(overlay.join("truekeys.ini"), "mine").unwrap();
+        prepare_truekeys(&bundle, &game, &overlay).unwrap();
+        let read = |f: &str| std::fs::read_to_string(overlay.join(f)).unwrap();
+        assert_eq!((read(FFX_LOADER), read("amd_fidelityfx_loader_xbox_original.dll"), read("truekeys.ini")), ("tk".into(), "ffx".into(), "mine".into()));
+        assert_eq!(std::fs::read_to_string(game.join(FFX_LOADER)).unwrap(), "ffx", "game folder untouched");
         let _ = std::fs::remove_dir_all(&root);
     }
 

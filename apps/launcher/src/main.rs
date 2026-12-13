@@ -746,6 +746,14 @@ impl App {
                     _ => "no mod menu",
                 };
                 let mods = if self.cfg.coop { "co-op: no VISE" } else { mods };
+                if self.vodka_exe.as_deref().and_then(vodka::truekeys_dir).is_some()
+                    && ui
+                        .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.truekeys, "TrueKeys keyboard & mouse"))
+                        .on_hover_text("FiveNine/truekeys: keys send the game's own actions, with keycap prompts. Replaces VODKA's keyboard mode for the session; your game folder is not changed. Keys: %LOCALAPPDATA%\\victory-scarlett-play\\truekeys\\truekeys.ini. Not in co-op.")
+                        .changed()
+                {
+                    self.cfg.save();
+                }
                 if self.vodka_exe.as_deref().and_then(vodka::whiskey_exe).is_some()
                     && ui
                         .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.whiskey, "Whiskey engine (VODKA fork with sunlight and shadow fixes)"))
