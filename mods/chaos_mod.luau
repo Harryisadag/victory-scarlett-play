@@ -3,7 +3,7 @@
 -- flying or exploding traffic, tanks or alligators replacing what spawns, panic, ...). A bar at the top of the
 -- screen counts down to the next one.
 --
--- F7: chaos on / off.  Settings (interval, effect length, on/off, same chaos as others): F4 menu.
+-- F6: chaos on / off.  Settings (interval, effect length, on/off, same chaos as others): F4 menu.
 --
 -- "Same chaos as other players": every player who ticks it gets the same effect at the same moment, every
 -- SYNC_INTERVAL seconds. The effect is picked from the real time (the game's POSIX clock), so it needs no server
@@ -14,7 +14,7 @@
 -- simulates. Other players are never touched; each player who runs it gets their own chaos.
 -- Natives come from VISE's examples and its verified 1.0.2.1 list; model names from VISE's menu catalogue.
 
-local KEY_TOGGLE = "F7"
+local KEY_TOGGLE = "F6"
 
 local enabled = vise.storage.get("enabled") ~= false
 local interval = tonumber(vise.storage.get("interval")) or 30 -- seconds between effects
@@ -52,7 +52,7 @@ local function vehicle(ped: any): any?
     return nil
 end
 
-local function coords(ent: any): (number, number, number)?
+local function coords(ent: any): (number?, number?, number?)
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ent, true)
     if ok then
         return x, y, z
@@ -577,7 +577,7 @@ end)
 
 vise.ui.on_menu(function()
     vise.ui.window("Chaos Mod", function()
-        local on, changed = vise.ui.checkbox("Chaos on (F7)", enabled)
+        local on, changed = vise.ui.checkbox("Chaos on (F6)", enabled)
         if changed then
             enabled = on
             vise.storage.set("enabled", enabled)
