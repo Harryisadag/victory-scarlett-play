@@ -63,14 +63,16 @@ pub fn has_dlss(exe: &Path) -> bool {
 /// VODKA's runtime downloader for what this PC needs (D3D12 always; DLSS and Streamline on NVIDIA cards).
 pub fn get_runtimes_command(exe: &Path, nvidia: bool) -> Command {
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    // -Command, not -File: under -File "D3D12,DLSS,Streamline" reaches the script as one name and fails its check.
+    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    let line = format!(
+        "& {} -Destination {} -Components {}",
+        quote(&dir.join("scripts").join("get-runtimes.ps1")),
+        quote(&dir),
+        if nvidia { "D3D12,DLSS,Streamline" } else { "D3D12" }
+    );
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(dir.join("scripts").join("get-runtimes.ps1"))
-        .arg("-Destination")
-        .arg(&dir)
-        .arg("-Components")
-        .arg(if nvidia { "D3D12,DLSS,Streamline" } else { "D3D12" })
-        .current_dir(&dir);
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &line]).current_dir(&dir);
     cmd
 }
 
