@@ -3,7 +3,12 @@
 -- flying or exploding traffic, tanks or alligators replacing what spawns, panic, ...). A bar at the top of the
 -- screen counts down to the next one.
 --
--- F7: chaos on / off.  Settings (interval, effect length, on/off): F4 menu.
+-- F7: chaos on / off.  Settings (interval, effect length, on/off, same chaos as others): F4 menu.
+--
+-- "Same chaos as other players": every player who ticks it gets the same effect at the same moment, every
+-- SYNC_INTERVAL seconds. The effect is picked from the real time (the game's POSIX clock), so it needs no server
+-- change and works on any SixM server, as long as the players' PC clocks are right (Windows keeps them within a
+-- second). World effects then hit each player's own surroundings at once.
 --
 -- Online (SixM): effects run in your own game only: your player, your car and the traffic and people your game
 -- simulates. Other players are never touched; each player who runs it gets their own chaos.
@@ -14,6 +19,10 @@ local KEY_TOGGLE = "F7"
 local enabled = vise.storage.get("enabled") ~= false
 local interval = tonumber(vise.storage.get("interval")) or 30 -- seconds between effects
 local duration = tonumber(vise.storage.get("duration")) or 20 -- seconds a timed effect lasts
+local synced = vise.storage.get("synced") == true
+local SYNC_INTERVAL, SYNC_DURATION = 30, 20 -- fixed, so every player's game agrees
+local last_slot: number? = nil
+local sync_failed = false
 
 local until_next = interval
 local active = {} -- { effect, left }
@@ -444,14 +453,40 @@ local function stop_all()
     active = {}
 end
 
-local function trigger()
+-- Milliseconds since 1970 from the game's clock, or nil (the native is in VISE's list but not yet verified).
+local function posix_ms(): number?
+    local ok, v = call("NETWORK::_GET_POSIX_TIME_MS", "->u64")
+    local n = ok and tonumber(v) or nil
+    if n and n > 1.6e12 then -- after 2020: a real clock
+        return n
+    end
+    return nil
+end
+
+-- The same effect for the same time slot on every PC: a fixed mix of the slot number, never Luau's own random.
+local function effect_for_slot(slot: number): Effect
+    local h = bit32.bxor(slot % 4294967296, 0x9E3779B9)
+    h = bit32.bxor(h, bit32.rshift(h, 16))
+    h = ((h % 65536) * 0x45D9F3B + bit32.rshift(h, 16)) % 4294967296 -- stays below 2^53: exact on every PC
+    h = bit32.bxor(h, bit32.rshift(h, 16))
+    return EFFECTS[h % #EFFECTS + 1]
+end
+
+local function trigger(chosen: Effect?)
     local ped = player()
     if not ped then
         return
     end
     local veh = vehicle(ped)
-    local e = pick(veh ~= nil)
+    local e = chosen or pick(veh ~= nil)
     if not e then
+        return
+    end
+    if e.needs_vehicle and not veh then
+        banner, banner_left = e.name .. " (missed: on foot)", 4.0
+        return
+    end
+    if is_active(e) then
         return
     end
     table.insert(recent, e.name)
@@ -464,7 +499,7 @@ local function trigger()
     end
     if e.timed then
         -- The vehicle is kept so the effect is undone on that car even after you leave it.
-        table.insert(active, { effect = e, left = duration, vehicle = veh, st = st })
+        table.insert(active, { effect = e, left = if synced then SYNC_DURATION else duration, vehicle = veh, st = st })
     end
     banner, banner_left = e.name, 4.0
     vise.log("chaos_mod: " .. e.name)
@@ -499,6 +534,21 @@ vise.on_tick(function(dt: number)
             a.effect.tick(ped, a.vehicle, a.st)
         end
     end
+    if synced and not sync_failed then
+        local now = posix_ms()
+        if not now then
+            sync_failed = true
+            banner, banner_left = "Same chaos: no game clock here, playing solo", 6.0
+            return
+        end
+        local slot = math.floor(now / (SYNC_INTERVAL * 1000))
+        until_next = (slot + 1) * SYNC_INTERVAL - now / 1000
+        if last_slot and slot ~= last_slot then
+            trigger(effect_for_slot(slot))
+        end
+        last_slot = slot
+        return
+    end
     until_next -= dt
     if until_next <= 0 then
         until_next = interval
@@ -513,7 +563,7 @@ vise.ui.on_hud(function()
     local x, y, w = 24, 24, 360
     if enabled then
         vise.ui.draw_rect(x, y, w, 8, 0.08, 0.08, 0.10, 0.75, 3.0)
-        vise.ui.draw_rect(x, y, w * math.clamp(1 - until_next / interval, 0, 1), 8, 0.95, 0.25, 0.35, 0.95, 3.0)
+        vise.ui.draw_rect(x, y, w * math.clamp(1 - until_next / (if synced and not sync_failed then SYNC_INTERVAL else interval), 0, 1), 8, 0.95, 0.25, 0.35, 0.95, 3.0)
         local row = y + 16
         for _, a in active do
             vise.ui.draw_text(x, row, string.format("%s  %ds", a.effect.name, math.ceil(a.left)), 1, 1, 1, 0.9)
@@ -543,7 +593,12 @@ vise.ui.on_menu(function()
             duration = du
             vise.storage.set("duration", duration)
         end
-        if vise.ui.button("Trigger one now") then
+        local sy, c3 = vise.ui.checkbox("Same chaos as other players (every 30 s)", synced)
+        if c3 then
+            synced, sync_failed, last_slot = sy, false, nil
+            vise.storage.set("synced", synced)
+        end
+        if not synced and vise.ui.button("Trigger one now") then
             until_next = 0
         end
         vise.ui.text(string.format("%d effects", #EFFECTS))
