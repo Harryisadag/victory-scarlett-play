@@ -11,7 +11,8 @@
 # release tag, with its shader-replace folder and its runtime downloader), LICENSE and README.txt. Never anything from the game, and
 # nothing of NVIDIA's (the launcher fetches DLSS from NVIDIA on the player's PC).
 #   -RtTree <folder>   a checkout of branch engine-rt (default: a worktree ..\vsp-engine-rt, made if missing)
-#   -VodkaTree <folder> a clean checkout of github.com/skuza-oss/vodka at a release tag (default: ..\ext\vodka); GPL-3
+#   -VodkaTree <folder> a clean checkout of our VODKA branch at a tag (default: ..\ext\vodka-coop: VODKA plus the co-op
+#                       host and the title DLL overlay TrueKeys loads through); its source goes on the release; GPL-3
 #                       asks that the release name the exact source, so an untagged or changed checkout is refused
 #   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (only when given;
 #                       off by default); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
@@ -52,7 +53,7 @@ Pop-Location
 if (-not $ok) { throw 'NVIDIA-RT build failed' }
 
 # VODKA, unmodified, from a release tag, into a target folder of its own (as its own release script builds it).
-if (-not $VodkaTree) { $VodkaTree = Join-Path (Split-Path $root) 'ext\vodka' }
+if (-not $VodkaTree) { $VodkaTree = Join-Path (Split-Path $root) 'ext\vodka-coop' }
 $vodkaTarget = "$target-vodka"
 Push-Location $VodkaTree
 # (cmd: Windows PowerShell 5.1 with Stop turns a native program's stderr into a terminating error.)
@@ -102,7 +103,7 @@ Copy-Item (Join-Path $vodkaTarget 'release\vodka.exe') $vodka
 Copy-Item -Recurse (Join-Path $vodkaTarget 'release\shader-replace') $vodka
 Copy-Item (Join-Path $VodkaTree 'scripts\get-runtimes.ps1') (Join-Path $vodka 'scripts')
 Copy-Item (Join-Path $VodkaTree 'LICENSE') (Join-Path $vodka 'LICENSE-VODKA.txt')
-"VODKA $vodkaTag by skuza, built unmodified from https://github.com/skuza-oss/vodka at tag $vodkaTag (commit $vodkaCommit). GPL-3.0-or-later: the complete source is at that link and tag." |
+"VODKA by skuza (https://github.com/skuza-oss/vodka) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
 if ($whiskey) {
     Copy-Item (Join-Path $whiskeyTarget 'release\whiskey.exe') $vodka
@@ -113,7 +114,7 @@ if ($whiskey) {
 }
 # Co-op (vodka-coop: VODKA + 4PlayersCoop, with its licences and SOURCE.txt) and SixM (plugin, server, playitd) as
 # assembled in the test copy; the D3D12 runtime the launcher copies into vodka-coop on play is never shipped.
-foreach ($extra in 'vodka-coop', 'sixm') {
+foreach ($extra in 'vodka-coop', 'sixm', 'truekeys') {
     $from = Join-Path $root "dist\victory-scarlett-play\$extra"
     if (Test-Path $from) { Copy-Item -Recurse $from $stage; Remove-Item -Recurse -Force (Join-Path $stage "$extra\D3D12") -ErrorAction SilentlyContinue }
 }
@@ -135,6 +136,11 @@ victory-scarlett-play $version
 No game files are included. Source code (GPL-3.0-or-later): https://github.com/Harryisadag/victory-scarlett-play
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'README.txt')
 
+# One VODKA build for solo and co-op (the co-op code runs only with VICTORY_SCRIPTHOOK=1).
+Copy-Item -Force (Join-Path $vodka 'vodka.exe') (Join-Path $stage 'vodka-coop\vodka.exe')
+$vodkaSource = Join-Path $root 'dist\vodka-source.zip'
+git -C $VodkaTree archive --format=zip --prefix="vodka-$vodkaTag/" -o $vodkaSource HEAD
+if ($LASTEXITCODE -ne 0) { throw 'VODKA source archive failed' }
 $zip = Join-Path $root "dist\victory-scarlett-play-$version.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 # Windows' tar (bsdtar) writes a standard zip with '/' separators (PowerShell 5.1's Compress-Archive writes '\').
@@ -150,6 +156,6 @@ Write-Host "sha256 $hash"
 
 if ($Publish) {
     if (-not $Notes) { $Notes = "victory-scarlett-play $version" }
-    gh release create "v$version" $zip "$zip.sha256" --repo Harryisadag/victory-scarlett-play --title "v$version" --notes $Notes
+    gh release create "v$version" $zip "$zip.sha256" $vodkaSource --repo Harryisadag/victory-scarlett-play --title "v$version" --notes $Notes
     if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
 }
