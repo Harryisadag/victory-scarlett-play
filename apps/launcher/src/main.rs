@@ -16,6 +16,8 @@ mod rt;
 mod saves;
 mod update;
 mod verify;
+mod vise;
+mod vodka;
 
 use config::{Config, Engine, Lighting};
 use eframe::egui::{self, Color32, RichText};
@@ -131,6 +133,8 @@ struct App {
     reporting: Option<Arc<Mutex<Option<Result<(), String>>>>>,
     /// The NVIDIA-RT layer's victory.exe, when it is there.
     rt_exe: Option<std::path::PathBuf>,
+    /// VODKA's `vodka.exe` (`vodka\` beside the launcher).
+    vodka_exe: Option<std::path::PathBuf>,
     /// "Verify game files" running or done: its summary.
     verify: Option<Arc<Mutex<Option<verify::Report>>>>,
     /// The window was minimised for a game session: restored when it ends.
@@ -157,6 +161,7 @@ enum JobKind {
     Play,
     Dlss,
     Fsr,
+    Mods,
 }
 
 impl App {
@@ -173,6 +178,7 @@ impl App {
             update: UpdateState::Idle,
             reporting: None,
             rt_exe: rt::exe(),
+            vodka_exe: vodka::exe(),
             verify: None,
             minimized_for_game: false,
             rt_preload: false,
@@ -201,7 +207,10 @@ impl App {
             pcpresets::pick(&app.hw).apply_for(&mut app.cfg.rt, app.hw.screen.1);
             app.cfg.save();
         }
-        // A saved choice of a layer this folder does not have falls back to Scarlett.
+        // A saved choice of a layer this folder does not have falls back to the next one there.
+        if app.cfg.engine == Engine::Vodka && app.vodka_exe.is_none() {
+            app.cfg.engine = Engine::NvidiaRt;
+        }
         if app.cfg.engine == Engine::NvidiaRt && app.rt_exe.is_none() {
             app.cfg.engine = Engine::Scarlett;
         }
@@ -224,12 +233,13 @@ impl App {
         match self.cfg.engine {
             Engine::Scarlett => self.exe.clone(),
             Engine::NvidiaRt => self.rt_exe.clone(),
+            Engine::Vodka => self.vodka_exe.clone(),
         }
     }
 
     fn setup_done(&self) -> bool {
-        // The NVIDIA-RT layer has no setup of its own: it translates and builds as it plays.
-        if self.cfg.engine == Engine::NvidiaRt {
+        // NVIDIA-RT and VODKA have no setup of their own: they translate and build as they play.
+        if self.cfg.engine != Engine::Scarlett {
             return true;
         }
         match &self.exe {
@@ -262,6 +272,7 @@ impl App {
                 (_, Some(e)) => self.note = Some((true, e)),
                 (JobKind::Fsr, None) => self.note = Some((false, "AMD's FSR 3 frame generation files are ready.".into())),
                 (JobKind::Dlss, None) => self.note = Some((false, "NVIDIA's DLSS and frame generation files are ready.".into())),
+                (JobKind::Mods, None) => self.note = Some((false, step)),
                 (JobKind::Setup, None) => {
                     if let Some(exe) = &self.exe {
                         self.cfg.setup_done_for = Some(jobs::setup_key(exe, &self.cfg));
@@ -675,9 +686,17 @@ impl App {
             ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Layer:");
+                    let r = ui
+                        .add_enabled(self.vodka_exe.is_some(), egui::RadioButton::new(self.cfg.engine == Engine::Vodka, "VODKA (recommended)"))
+                        .on_hover_text("skuza-oss/vodka: about twice NVIDIA-RT's frame rate on an RTX 5070 Ti. F10 in the game is its settings menu (picture, DLSS, frame generation, controls), F9 its performance panel. Mods and the mod menu: VISE, on the Controls & mods page. Its first start builds every shader behind the loading screens (about 40 minutes, once).")
+                        .on_disabled_hover_text("vodka\\vodka.exe is not in this folder");
+                    if r.clicked() && self.cfg.engine != Engine::Vodka {
+                        self.cfg.engine = Engine::Vodka;
+                        changed = true;
+                    }
                     let rt_there = self.rt_exe.is_some();
                     let r = ui
-                        .add_enabled(rt_there, egui::RadioButton::new(self.cfg.engine == Engine::NvidiaRt, "NVIDIA-RT (recommended)"))
+                        .add_enabled(rt_there, egui::RadioButton::new(self.cfg.engine == Engine::NvidiaRt, "NVIDIA-RT"))
                         .on_hover_text("A faster frame pipeline, DLSS, frame generation up to 6x, Reflex, HDR10, 21:9 and 32:9. F1 in the game is its settings menu, F3 its stats. No setup: the first session translates as it goes.")
                         .on_disabled_hover_text("victory-rt\\victory.exe is not in this folder");
                     if r.clicked() && self.cfg.engine != Engine::NvidiaRt {
@@ -703,6 +722,15 @@ impl App {
                 )
                 .on_hover_text("Change these on the Graphics and Controls & mods pages");
             }
+            if self.cfg.engine == Engine::Vodka {
+                let console = if self.cfg.rt.series_s { "Series S" } else { "Series X" };
+                let mods = match self.vodka_exe.as_deref().and_then(|e| e.parent()) {
+                    Some(d) if vise::enabled(d) => "VISE mod menu on (F4 / Insert)",
+                    Some(d) if vise::installed(d).is_some() => "VISE off",
+                    _ => "no mod menu",
+                };
+                ui.label(RichText::new(format!("{console} · picture, DLSS and frame generation: F10 in the game · {mods}")).color(theme::TEXT_DIM));
+            }
         });
         ui.add_space(8.0);
 
@@ -713,7 +741,11 @@ impl App {
                 true,
                 format!(
                     "victory.exe was not found next to the launcher (expected in the '{}' folder). Re-extract the release zip.",
-                    if self.cfg.engine == Engine::Scarlett { "victory" } else { "victory-rt" }
+                    match self.cfg.engine {
+                        Engine::Scarlett => "victory",
+                        Engine::NvidiaRt => "victory-rt",
+                        Engine::Vodka => "vodka",
+                    }
                 ),
             ));
         }
@@ -743,7 +775,7 @@ impl App {
                 && let Some(exe) = self.rt_exe.clone()
             {
                 self.note = None;
-                self.job = Some((JobKind::Dlss, jobs::get_dlss(exe)));
+                self.job = Some((JobKind::Dlss, jobs::get_dlss(rt::get_dlss_command(&exe), rt::has_dlss)));
             }
         }
         // AMD FSR 3 frame generation: what a card without DLSS frame generation has (or what was asked for).
@@ -757,6 +789,27 @@ impl App {
             {
                 self.note = None;
                 self.job = Some((JobKind::Fsr, jobs::get_fsr()));
+            }
+        }
+        // VODKA's runtimes, from their makers through its own checked downloader: D3D12 (needed to start at all),
+        // and on NVIDIA cards DLSS with Streamline.
+        let nvidia = self.hw.vendor == hardware::Vendor::Nvidia;
+        if self.cfg.engine == Engine::Vodka
+            && let Some(exe) = self.vodka_exe.clone()
+            && (!vodka::has_d3d12(&exe) || nvidia && !vodka::has_dlss(&exe))
+        {
+            let missing = if vodka::has_d3d12(&exe) { "NVIDIA's DLSS files" } else { "Microsoft's Direct3D 12 runtime (needed to start)" };
+            let text = format!("{missing} for VODKA {} not on this PC yet.", if nvidia { "are" } else { "is" });
+            ui.colored_label(if vodka::has_d3d12(&exe) { theme::WARN } else { theme::BAD }, format!("⚠ {text}"));
+            warnings.push((!vodka::has_d3d12(&exe), text));
+            if ui
+                .add_enabled(!busy, egui::Button::new("Download them (Microsoft's NuGet, NVIDIA's GitHub; about 120 MB, once)"))
+                .on_hover_text("VODKA's own scripts\\get-runtimes.ps1: each file checked against its pinned SHA-256, into the vodka folder. Not part of this project.")
+                .clicked()
+            {
+                self.note = None;
+                let e = exe.clone();
+                self.job = Some((JobKind::Dlss, jobs::get_dlss(vodka::get_runtimes_command(&exe, nvidia), move || vodka::has_d3d12(&e) && (!nvidia || vodka::has_dlss(&e)))));
             }
         }
         if warnings.is_empty() && self.job.is_none() {
@@ -785,7 +838,9 @@ impl App {
                 .on_hover_text("A few minutes once, then no stutter from new shaders (the launcher shows the time left). Run it again after an update or a new graphics driver. Stopped, it goes on where it was next time.");
         }
 
-        let ready = self.cfg.game_dir.is_some() && self.engine_exe().is_some() && !self.blocking();
+        let ready = self.cfg.game_dir.is_some()
+            && self.engine_exe().is_some_and(|e| self.cfg.engine != Engine::Vodka || vodka::has_d3d12(&e))
+            && !self.blocking();
         let can = ready && !busy;
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -848,7 +903,7 @@ impl App {
                 let label = match kind {
                     JobKind::Play => "Stop the game",
                     JobKind::Setup => "Cancel setup",
-                    JobKind::Dlss | JobKind::Fsr => "Cancel the download",
+                    JobKind::Dlss | JobKind::Fsr | JobKind::Mods => "Cancel the download",
                 };
                 if ui.button(label).clicked() {
                     job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -881,6 +936,17 @@ impl App {
     /// The Graphics page.
     fn ui_graphics(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
+        if self.cfg.engine == Engine::Vodka {
+            theme::card(ui, "Picture", |ui| {
+                ui.label("VODKA keeps its picture settings in the game: press F10 for resolution, window mode, DLSS, frame generation, ultrawide and the rest. They are remembered between sessions. F9 shows its performance panel.");
+                ui.add_space(4.0);
+                changed |= ui
+                    .checkbox(&mut self.cfg.rt.series_s, "Series S profile (lower resolution inside: faster, softer)")
+                    .on_hover_text("The console the game is told it runs on. Series X is the one to play on; Series S helps cards with little memory.")
+                    .changed();
+            });
+            return changed;
+        }
         if self.cfg.engine == Engine::NvidiaRt {
             theme::card(ui, "Preset", |ui| changed |= ui_preset(ui, &mut self.cfg.rt, &self.hw));
             ui.add_space(8.0);
@@ -953,6 +1019,14 @@ impl App {
     /// The Controls & mods page.
     fn ui_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
+        if self.cfg.engine == Engine::Vodka {
+            theme::card(ui, "Controls", |ui| {
+                ui.label("VODKA has mouse & keyboard and controllers built in. Change keys in the game: F10 > Controls.");
+            });
+            ui.add_space(8.0);
+            theme::card(ui, "Mods & mod menu (VISE)", |ui| self.ui_vise(ui));
+            return changed;
+        }
         if self.cfg.engine == Engine::NvidiaRt {
             theme::card(ui, "Controls", |ui| {
                 // One choice for the controls: keyboard and mouse sets its keys, the mouse and the
@@ -1016,6 +1090,84 @@ impl App {
             }
         });
         changed
+    }
+
+    /// VISE: install or update, on or off, its plugins one by one, and the folders to drop mods into.
+    fn ui_vise(&mut self, ui: &mut egui::Ui) {
+        let Some(dir) = self.vodka_exe.as_deref().and_then(|e| e.parent()).map(std::path::Path::to_path_buf) else {
+            ui.label("vodka\\vodka.exe is not in this folder.");
+            return;
+        };
+        let busy = self.busy();
+        let installed = vise::installed(&dir);
+        ui.label("VISE (github.com/letilav0/VISE, MIT) is the script hook: it loads .asi mods and Luau scripts into the game, and brings a mod menu - vehicles, weapons, teleports, god mode, noclip, outfits, weather. In the game, F4 or Insert opens it (once the shaders are built).");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            match &installed {
+                Some(v) => ui.label(RichText::new(format!("✔ VISE {v} installed")).color(theme::GOOD)),
+                None => ui.label(RichText::new("Not installed").color(theme::TEXT_DIM)),
+            };
+            if ui
+                .add_enabled(!busy, egui::Button::new(if installed.is_some() { "Update to the newest" } else { "Install VISE (about 10 MB)" }))
+                .on_hover_text("The newest release from VISE's GitHub; every file is checked against the release's SHA-256 list. Your vise.ini and menu settings are kept.")
+                .clicked()
+            {
+                self.note = None;
+                self.job = Some((JobKind::Mods, jobs::get_vise(dir.clone())));
+            }
+        });
+        if let Some((JobKind::Mods, job)) = &self.job {
+            let st = job.status.lock().unwrap();
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().color(theme::ACCENT));
+                ui.label(format!("{} {}", st.step, st.detail));
+            });
+        } else if let Some((bad, text)) = &self.note {
+            ui.colored_label(if *bad { theme::BAD } else { theme::GOOD }, text);
+        }
+        if installed.is_none() {
+            return;
+        }
+        let mut err = None;
+        ui.add_enabled_ui(!busy, |ui| {
+            let mut on = vise::enabled(&dir);
+            if ui.checkbox(&mut on, "Load VISE with the game").changed()
+                && let Err(e) = vise::set_enabled(&dir, on)
+            {
+                err = Some(e);
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Plugins (.asi):").strong());
+            for (name, mut on) in vise::plugins(&dir) {
+                let hint = match name.to_ascii_lowercase().as_str() {
+                    "vise-menu.asi" => " - the mod menu (F4 / Insert)",
+                    "vise-mnk.asi" => " - VISE's own mouse & keyboard (off: VODKA has its own)",
+                    "vise-luau.asi" => " - runs the Luau scripts in scripts\\",
+                    "vise-vfs.asi" => " - loose file mods from mods\\ and mods\\stream\\",
+                    "hello.asi" => " - a sample",
+                    _ => "",
+                };
+                if ui.checkbox(&mut on, format!("{name}{hint}")).changed()
+                    && let Err(e) = vise::set_plugin(&dir, &name, on)
+                {
+                    err = Some(e);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (label, sub) in [("Open plugins folder (.asi mods)", "plugins"), ("Open scripts folder (.luau)", "scripts"), ("Open mods folder (files)", "mods")] {
+                if ui.small_button(label).clicked() {
+                    let folder = dir.join(sub);
+                    let _ = std::fs::create_dir_all(&folder);
+                    let _ = std::process::Command::new("explorer").arg(folder).spawn();
+                }
+            }
+        });
+        ui.label(RichText::new("Close the game before turning mods on or off. Mods run code on your PC: only add ones you trust.").small().color(theme::TEXT_DIM));
+        if let Some(e) = err {
+            self.note = Some((true, format!("VISE: {e}")));
+        }
     }
 
     /// The launcher's own options (Tools page).

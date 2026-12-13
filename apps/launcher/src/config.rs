@@ -21,6 +21,9 @@ pub enum Engine {
     /// Kemerd/VIctory-NVIDIA-RT (`victory-rt\victory.exe`, its `play` command): DLSS, frame generation, Reflex,
     /// HDR10, ultrawide; its own F1 menu in the game.
     NvidiaRt,
+    /// skuza-oss/vodka (`vodka\vodka.exe`, larp lineage, GPL-3): about twice NVIDIA-RT's frame rate on the player's
+    /// RTX 5070 Ti (2026-12-12); its own F10 menu (DLSS, frame generation, controls), mods through VISE.
+    Vodka,
 }
 
 /// What `victory play` of the NVIDIA-RT layer is started with (its `PLAY.cmd`'s ten choices).
@@ -182,9 +185,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             game_dir: None,
-            // NVIDIA-RT first: on the player's RTX 5070 Ti it ran 1.5-2x Scarlett's frame rate at the same draws
+            // VODKA first (about 2x NVIDIA-RT on the player's RTX 5070 Ti, 2026-12-12; falls back when not there); NVIDIA-RT ran 1.5-2x Scarlett's frame rate at the same draws
             // (2026-11-27). An AMD card is given Scarlett on a first start (main.rs).
-            engine: Engine::NvidiaRt,
+            engine: Engine::Vodka,
             rt: RtSettings::default(),
             minimize_while_playing: true,
             preset: None,
@@ -226,7 +229,12 @@ pub fn rt_cache_dir() -> PathBuf {
     home().join("cache-rt")
 }
 
-/// Saves are the title's own and shared by both layers.
+/// VODKA's caches (its translated shaders and pipelines; about 2.5 GB after the first start).
+pub fn vodka_cache_dir() -> PathBuf {
+    home().join("cache-vodka")
+}
+
+/// Saves are the title's own and shared by every layer.
 pub fn saves_dir() -> PathBuf {
     home().join("saves")
 }

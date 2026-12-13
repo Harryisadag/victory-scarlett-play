@@ -227,13 +227,50 @@ pub fn read_source(path: &Path) -> Result<Vec<Slot>, String> {
     Ok(slots)
 }
 
-/// Save folders of other builds on this PC: the VIctory forks' default data folder and XCL's.
+/// Portable builds' data folders (`<folder>\data\7952987A\saves`, as LarpCity's and VODKA's zips keep them) up to
+/// three folders deep under `root`.
+fn portable_data_dirs(root: &Path) -> Vec<PathBuf> {
+    let (mut out, mut stack, mut seen) = (Vec::new(), vec![(root.to_path_buf(), 0)], 0);
+    while let Some((dir, depth)) = stack.pop() {
+        seen += 1;
+        // shortcut: a bounded walk (a few thousand folders), so a huge Downloads folder cannot stall the page.
+        if seen > 4000 {
+            break;
+        }
+        let data = dir.join("data");
+        if data.join(TITLE).join("saves").is_dir() {
+            out.push(data);
+            continue;
+        }
+        if depth < 3 {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.') {
+                    stack.push((e.path(), depth + 1));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Save folders of other builds on this PC: the VIctory forks' default data folder, VODKA / larp's, portable
+/// LarpCity and VODKA folders in the usual places, and XCL's. All of them keep the same save format.
 pub fn known_sources(ours: &Path) -> Vec<(String, PathBuf)> {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
     let mut out = Vec::new();
-    let victory = local.join("victory").join("data");
-    if victory.is_dir() && victory != ours && !victory_slots(&victory).is_empty() {
-        out.push(("Other VIctory builds (VIctory-NVIDIA, its forks; %LOCALAPPDATA%\\victory)".to_owned(), victory));
+    let mut add = |label: String, data: PathBuf| {
+        if data.is_dir() && data != ours && !out.iter().any(|(_, d)| *d == data) && !victory_slots(&data).is_empty() {
+            out.push((label, data));
+        }
+    };
+    add("Other VIctory builds (VIctory-NVIDIA, its forks; %LOCALAPPDATA%\\victory)".to_owned(), local.join("victory").join("data"));
+    add("VODKA, larp and LarpCity installs (%LOCALAPPDATA%\\larp)".to_owned(), local.join("larp").join("data"));
+    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+    for root in [profile.join("Downloads"), profile.join("Desktop"), profile.join("Documents"), local.join("Programs")] {
+        for data in portable_data_dirs(&root) {
+            let folder = data.parent().unwrap_or(&data);
+            add(format!("{} ({})", folder.file_name().unwrap_or_default().to_string_lossy(), folder.display()), data);
+        }
     }
     for e in std::fs::read_dir(local.join("XCL")).into_iter().flatten().flatten() {
         let gs = e.path().join("gamesave");
@@ -382,6 +419,15 @@ mod tests {
         let back = read_source(&z).unwrap();
         assert_eq!(back[0].blobs[0].1, vec![2; 10]);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn portable_larp_folders_are_found() {
+        let root = tmp("portable");
+        let data = root.join("larp-v1.1.12-windows-nvidia-FULL").join("Larp").join("data");
+        std::fs::create_dir_all(data.join(TITLE).join("saves")).unwrap();
+        assert_eq!(portable_data_dirs(&root), vec![data]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

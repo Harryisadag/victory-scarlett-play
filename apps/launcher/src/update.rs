@@ -17,7 +17,7 @@ pub struct Release {
     pub size: u64,
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .user_agent(format!("victory-scarlett-play-launcher/{VERSION}"))

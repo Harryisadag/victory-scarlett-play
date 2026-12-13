@@ -111,8 +111,8 @@ impl Watch {
 
 /// `... victory_gpu::host: 15.7 fps, 63.5 ms/frame (...) 1105 draws/frame ...`
 fn parse_sample(line: &str) -> Option<Sample> {
-    let at = line.find("victory_gpu::host: ")? + "victory_gpu::host: ".len();
-    let rest = &line[at..];
+    // (VODKA's layer is larp: `larp_gpu::host: 30.0 fps, ... 9 draws/frame; dropped ...`.)
+    let rest = ["victory_gpu::host: ", "larp_gpu::host: "].iter().find_map(|p| line.find(p).map(|at| &line[at + p.len()..]))?;
     let (fps, rest) = rest.split_once(" fps, ")?;
     let fps: f64 = fps.trim().parse().ok()?;
     let draws_end = rest.find(" draws/frame")?;
@@ -313,6 +313,10 @@ mod tests {
         assert_eq!(s.fps, 9.9);
         assert_eq!(s.draws, 3647.0);
         assert!(parse_sample("INFO victory_gpu::host: preparing per frame, the submitting thread: 0.0 ms").is_none());
+        // VODKA's (seen in its log, 2026-12-12).
+        let vodka = "2026-12-13T03:55:41.656817Z  INFO larp_gpu::host: 42.0 fps, 23.8 ms/frame (9.1 ms preparing: copies 0.1 ms 0.3 MB; 0.0 ms on the GPU; 0.1 ms copying back 0.0 MB), 4088 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions";
+        let s = parse_sample(vodka).unwrap();
+        assert_eq!((s.fps, s.draws), (42.0, 4088.0));
     }
 
     #[test]

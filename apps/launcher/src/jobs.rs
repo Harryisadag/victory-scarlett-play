@@ -270,7 +270,10 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
         let preset = presets::chosen(&cfg, &hw);
         let rt = cfg.engine == Engine::NvidiaRt;
         let started_at = std::time::SystemTime::now();
-        let cmd = if rt {
+        let cmd = if cfg.engine == Engine::Vodka {
+            // (VODKA builds its shaders as it plays: about 37 min of loading screens on its first start, then cached.)
+            crate::vodka::play_command(&exe, &cfg)?
+        } else if rt {
             let mut cmd = crate::rt::play_command(&exe, &cfg)?;
             // (NVIDIA-RT: `refresh` asks for every shader to be made first, with this start's settings, then the game.)
             if refresh {
@@ -465,7 +468,20 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
     })
 }
 
-/// Fetches NVIDIA's DLSS and frame generation files with the NVIDIA-RT layer's `victory get-dlss`.
+/// Installs or updates VISE (script hook and mod menu) beside `vodka.exe` (`crate::vise`).
+pub fn get_vise(dir: PathBuf) -> Job {
+    Job::start(move |s, _cancel| {
+        say(s, "Looking up VISE's newest release on GitHub", "", -1.0);
+        let latest = crate::vise::latest()?;
+        let step = format!("Downloading VISE {} (script hook and mod menu) from github.com/letilav0/VISE", latest.version);
+        let st = s.clone();
+        let label = step.clone();
+        crate::vise::install(&dir, &latest, &move |f| say(&st, &label, "every file checked against the release's SHA-256 list", f))?;
+        say(s, &format!("VISE {} installed: F4 or Insert opens its menu in the game", latest.version), "", 1.0);
+        Ok(())
+    })
+}
+
 /// Fetches AMD's FidelityFX DLLs for FSR 3 frame generation (`crate::fsr`).
 pub fn get_fsr() -> Job {
     Job::start(move |s, _cancel| {
@@ -478,12 +494,13 @@ pub fn get_fsr() -> Job {
     })
 }
 
-pub fn get_dlss(exe: PathBuf) -> Job {
+/// Runs a layer's runtime download (`cmd`: NVIDIA-RT's `victory get-dlss`, VODKA's `get-runtimes.ps1`) until `ready`.
+pub fn get_dlss(cmd: std::process::Command, ready: impl Fn() -> bool + Send + 'static) -> Job {
     Job::start(move |s, cancel| {
         say(s, "Downloading NVIDIA's DLSS files from NVIDIA's GitHub (about 70 MB)", "", -1.0);
         let watch = Arc::new(Mutex::new(Watch::default()));
-        let mut child = game::spawn_logged(crate::rt::get_dlss_command(&exe), config::logs_dir().join("get-dlss.log"), watch.clone(), None)
-            .map_err(|e| format!("could not start victory.exe: {e}"))?;
+        let mut child = game::spawn_logged(cmd, config::logs_dir().join("get-dlss.log"), watch.clone(), None)
+            .map_err(|e| format!("could not start the download: {e}"))?;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 game::kill_tree(&mut child);
@@ -496,7 +513,7 @@ pub fn get_dlss(exe: PathBuf) -> Job {
             say(s, "Downloading NVIDIA's DLSS files from NVIDIA's GitHub (about 70 MB)", &last.chars().take(140).collect::<String>(), -1.0);
             std::thread::sleep(Duration::from_millis(500));
         }
-        if crate::rt::has_dlss() {
+        if ready() {
             say(s, "DLSS files ready", "", 1.0);
             Ok(())
         } else {
