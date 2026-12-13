@@ -13,8 +13,10 @@
 #   -RtTree <folder>   a checkout of branch engine-rt (default: a worktree ..\vsp-engine-rt, made if missing)
 #   -VodkaTree <folder> a clean checkout of github.com/skuza-oss/vodka at a release tag (default: ..\ext\vodka); GPL-3
 #                       asks that the release name the exact source, so an untagged or changed checkout is refused
+#   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (default: ..\ext\whiskey-dl\src\Whiskey-0.1.1,
+#                       skipped when missing); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
 param([switch] $Publish, [string] $Relay = $(if ($env:VSP_RELAY) { $env:VSP_RELAY } else { 'https://victory-scarlett-relay.htspam1.workers.dev' }), [string] $Notes = '',
-    [string] $RtTree = '', [string] $VodkaTree = '')
+    [string] $RtTree = '', [string] $VodkaTree = '', [string] $WhiskeyTree = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -67,6 +69,24 @@ $ok = $LASTEXITCODE -eq 0
 foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] -ErrorAction SilentlyContinue; if (-not $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
 Pop-Location
 if (-not $ok) { throw 'VODKA build failed' }
+
+# Whiskey (a VODKA fork, GPL-3; source only as a release zip, no git history), the same way, when its source is here.
+if (-not $WhiskeyTree) { $WhiskeyTree = Join-Path (Split-Path $root) 'ext\whiskey-dl\src\Whiskey-0.1.1' }
+$whiskeyTarget = "$target-whiskey"
+$whiskey = Test-Path (Join-Path $WhiskeyTree 'apps\larp\Cargo.toml')
+if ($whiskey) {
+    $whiskeyVersion = (Select-String -Path (Join-Path $WhiskeyTree 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+    Push-Location $WhiskeyTree
+    $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; RUSTFLAGS = $env:RUSTFLAGS; DXC = $env:DXC }
+    $env:CARGO_TARGET_DIR = $whiskeyTarget
+    $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+    if (-not $env:DXC -and (Test-Path 'C:\dev\dxc\bin\x64\dxc.exe')) { $env:DXC = 'C:\dev\dxc\bin\x64\dxc.exe' }
+    cargo build --release --locked -p larp --bin whiskey
+    $ok = $LASTEXITCODE -eq 0
+    foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] -ErrorAction SilentlyContinue; if (-not $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
+    Pop-Location
+    if (-not $ok) { throw 'Whiskey build failed' }
+}
 # Staged apart from dist\victory-scarlett-play (a copy someone may be running), and made from nothing every time:
 # only the files below go into the zip.
 $stageRoot = Join-Path $root 'dist\stage'
@@ -85,6 +105,13 @@ Copy-Item (Join-Path $VodkaTree 'scripts\get-runtimes.ps1') (Join-Path $vodka 's
 Copy-Item (Join-Path $VodkaTree 'LICENSE') (Join-Path $vodka 'LICENSE-VODKA.txt')
 "VODKA $vodkaTag by skuza, built unmodified from https://github.com/skuza-oss/vodka at tag $vodkaTag (commit $vodkaCommit). GPL-3.0-or-later: the complete source is at that link and tag." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
+if ($whiskey) {
+    Copy-Item (Join-Path $whiskeyTarget 'release\whiskey.exe') $vodka
+    Copy-Item -Recurse (Join-Path $whiskeyTarget 'release\shader-replace') (Join-Path $vodka 'whiskey-shader-replace')
+    Copy-Item (Join-Path $WhiskeyTree 'LICENSE') (Join-Path $vodka 'LICENSE-Whiskey.txt')
+    "Whiskey v$whiskeyVersion by nerofrizzy (whiskey.exe), built unmodified from whiskey-source.zip of https://github.com/nerofrizzy/Whiskey/releases/tag/v$whiskeyVersion. GPL-3.0: that zip is the complete source." |
+        Add-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
+}
 Copy-Item (Join-Path $target 'release\launcher.exe') (Join-Path $stage 'Launcher.exe')
 Copy-Item LICENSE $stage
 @"

@@ -181,6 +181,8 @@ pub struct Config {
     pub backup_saves: bool,
     /// VODKA only: 2-4 player local co-op (vyksav/4PlayersCoop, ported) from `vodka-coop\vodka.exe`; no VISE then.
     pub coop: bool,
+    /// VODKA only: play with `vodka\whiskey.exe` (nerofrizzy/Whiskey, GPL-3, a VODKA fork) instead of `vodka.exe`.
+    pub whiskey: bool,
     /// SixM online free-roam: `host:port` to join (empty: offline), the name shown to others, the server's password.
     pub sixm_server: String,
     pub sixm_name: String,
@@ -214,6 +216,7 @@ impl Default for Config {
             check_updates: true,
             backup_saves: true,
             coop: false,
+            whiskey: false,
             sixm_server: String::new(),
             sixm_name: String::new(),
             sixm_password: String::new(),

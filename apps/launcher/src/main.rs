@@ -746,6 +746,14 @@ impl App {
                     _ => "no mod menu",
                 };
                 let mods = if self.cfg.coop { "co-op: no VISE" } else { mods };
+                if self.vodka_exe.as_deref().and_then(vodka::whiskey_exe).is_some()
+                    && ui
+                        .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.whiskey, "Whiskey engine (VODKA fork with sunlight and shadow fixes)"))
+                        .on_hover_text("nerofrizzy/Whiskey v0.1.1: VODKA v0.7.0 plus fixes for black squares on sunlit railings, docks and trees. Same mods, saves and F10 menu. Prepares its own shaders on first start. Co-op always uses VODKA.")
+                        .changed()
+                {
+                    self.cfg.save();
+                }
                 ui.label(RichText::new(format!("{console} · picture, DLSS and frame generation: F10 in the game · {mods}")).color(theme::TEXT_DIM));
                 if self.vodka_exe.as_deref().and_then(vodka::coop_exe).is_some()
                     && ui

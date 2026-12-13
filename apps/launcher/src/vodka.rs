@@ -22,6 +22,12 @@ pub fn coop_exe(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("vodka-coop").join("vodka.exe")).filter(|p| p.is_file())
 }
 
+/// Whiskey (`vodka\whiskey.exe`, nerofrizzy/Whiskey: VODKA v0.7.0 plus sunlight-shadow and pipeline fixes) shares the
+/// `vodka` folder, so VISE, mods, D3D12, DLSS and saves are the same; its replacement shaders are its own.
+pub fn whiskey_exe(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.join("whiskey.exe")).filter(|p| p.is_file())
+}
+
 /// The D3D12 Agility SDK VODKA was built against is beside it (without it the game does not start).
 pub fn has_d3d12(exe: &Path) -> bool {
     exe.parent().is_some_and(|d| d.join("D3D12").join("D3D12Core.dll").is_file())
@@ -51,7 +57,14 @@ pub fn get_runtimes_command(exe: &Path, nvidia: bool) -> Command {
 pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     let game_dir = cfg.game_dir.as_ref().ok_or("no game folder")?;
     let dir = exe.parent().ok_or("vodka.exe has no folder")?;
-    let run = if cfg.coop { coop_exe(exe).ok_or("the co-op build (vodka-coop\\vodka.exe) is not in this folder")? } else { exe.to_path_buf() };
+    let whiskey = !cfg.coop && cfg.whiskey;
+    let run = if cfg.coop {
+        coop_exe(exe).ok_or("the co-op build (vodka-coop\\vodka.exe) is not in this folder")?
+    } else if whiskey {
+        whiskey_exe(exe).ok_or("Whiskey (vodka\\whiskey.exe) is not in this folder")?
+    } else {
+        exe.to_path_buf()
+    };
     let mut cmd = Command::new(&run);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().to_ascii_uppercase().starts_with("LARP_") {
@@ -62,7 +75,12 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     if cfg.rt.series_s {
         cmd.args(["--console", "series-s"]);
     }
-    cmd.env("LARP_DATA_DIR", config::saves_dir()).env("LARP_CACHE_DIR", config::vodka_cache_dir());
+    // Whiskey's translated shaders differ, so it keeps its own cache instead of evicting VODKA's.
+    let cache = if whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
+    cmd.env("LARP_DATA_DIR", config::saves_dir()).env("LARP_CACHE_DIR", cache);
+    if whiskey {
+        cmd.env("LARP_SHADER_REPLACE", dir.join("whiskey-shader-replace"));
+    }
     if has_dlss(exe) {
         cmd.env("LARP_DLSS_PATH", dir.join("dlss")).env("LARP_STREAMLINE_DIR", dir.join("streamline"));
     }
@@ -125,6 +143,24 @@ mod tests {
         assert!(root.join(r"vodka-coop\D3D12\D3D12Core.dll").is_file());
         std::fs::remove_file(root.join(r"vodka-coop\vodka.exe")).unwrap();
         assert!(play_command(&exe, &cfg).is_err(), "co-op on but its build missing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn whiskey_runs_from_the_vodka_folder_with_its_own_shaders_and_cache() {
+        let root = std::env::temp_dir().join(format!("vsp-whiskey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("vodka")).unwrap();
+        let exe = root.join(r"vodka\vodka.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let cfg = Config { game_dir: Some(PathBuf::from(r"D:\Game")), whiskey: true, ..Config::default() };
+        assert!(play_command(&exe, &cfg).is_err(), "Whiskey on but missing");
+        std::fs::write(root.join(r"vodka\whiskey.exe"), b"x").unwrap();
+        let cmd = play_command(&exe, &cfg).unwrap();
+        assert_eq!(cmd.get_program(), root.join(r"vodka\whiskey.exe"));
+        let env = |k: &str| cmd.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
+        assert_eq!(env("LARP_SHADER_REPLACE"), Some(root.join(r"vodka\whiskey-shader-replace")));
+        assert_eq!(env("LARP_CACHE_DIR"), Some(config::home().join("cache-whiskey")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
