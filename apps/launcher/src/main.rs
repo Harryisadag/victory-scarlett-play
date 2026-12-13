@@ -17,6 +17,7 @@ mod saves;
 mod update;
 mod verify;
 mod vise;
+mod host;
 mod sixm;
 mod vodka;
 
@@ -137,6 +138,8 @@ struct App {
     /// VODKA's `vodka.exe` (`vodka\` beside the launcher).
     vodka_exe: Option<std::path::PathBuf>,
     /// SixM's public server list, fetched on a thread when asked for.
+    /// A SixM server hosted from this PC (stopped when dropped).
+    hosting: Option<host::Hosting>,
     sixm_list: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<sixm::Server>, String>>>>,
     /// "Verify game files" running or done: its summary.
     verify: Option<Arc<Mutex<Option<verify::Report>>>>,
@@ -183,6 +186,7 @@ impl App {
             rt_exe: rt::exe(),
             vodka_exe: vodka::exe(),
             sixm_list: Default::default(),
+            hosting: None,
             verify: None,
             minimized_for_game: false,
             rt_preload: false,
@@ -1211,6 +1215,10 @@ impl App {
             }
             return false;
         }
+        changed |= self.ui_host(ui);
+        ui.add_space(6.0);
+        ui.label(RichText::new("Join a game").strong());
+        ui.label(RichText::new("Paste the code your host gave you into Server, then press Play.").small().color(theme::TEXT_DIM));
         egui::Grid::new("sixm").num_columns(2).show(ui, |ui| {
             ui.label("Your name");
             changed |= ui.text_edit_singleline(&mut self.cfg.sixm_name).changed();
@@ -1262,6 +1270,69 @@ impl App {
         // The plugin re-reads connect.json when it changes: a new server is joined without a restart.
         if changed && let Err(e) = sixm::write_connect(&dir, &self.cfg.sixm_server, &self.cfg.sixm_name, &self.cfg.sixm_password) {
             self.note = Some((true, e));
+        }
+        changed
+    }
+
+    /// Host a SixM server from this PC: one code for friends to paste.
+    fn ui_host(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.add_space(6.0);
+        ui.label(RichText::new("Host a game").strong());
+        if let Some(h) = &self.hosting {
+            let st = h.state.lock().unwrap().clone();
+            if let Some(e) = &st.error {
+                ui.colored_label(theme::BAD, e);
+            } else if let Some(addr) = &st.address {
+                ui.horizontal(|ui| {
+                    ui.label("Code for your friends:");
+                    ui.label(RichText::new(addr).strong().color(theme::GOOD));
+                    if ui.small_button("Copy").clicked() {
+                        ui.ctx().copy_text(addr.clone());
+                    }
+                });
+                ui.label(RichText::new(format!("{} · they paste it into Server below and press Play. You join your own game automatically.", st.step)).small().color(theme::TEXT_DIM));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(theme::ACCENT));
+                    ui.label(&st.step);
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            if ui.button("Stop hosting").clicked() {
+                self.hosting = None;
+            }
+            return false;
+        }
+        ui.horizontal(|ui| {
+            changed |= ui
+                .radio_value(&mut self.cfg.host_via, host::Via::Playit, "Over the internet (playit.gg)")
+                .on_hover_text("Friends need nothing: they paste your code. The first time, you approve this PC once on playit.gg (free).")
+                .changed();
+            changed |= ui
+                .radio_value(&mut self.cfg.host_via, host::Via::Tailscale, "Private group (Tailscale)")
+                .on_hover_text("Everyone installs Tailscale and is in your Tailscale network (invite them once). Traffic goes straight between your PCs.")
+                .changed();
+        });
+        if self.cfg.host_via == host::Via::Tailscale {
+            ui.horizontal(|ui| {
+                if !host::has_tailscale() && ui.small_button("Get Tailscale").clicked() {
+                    let _ = std::process::Command::new("explorer").arg("https://tailscale.com/download").spawn();
+                }
+                if ui.small_button("Invite friends to your Tailscale").clicked() {
+                    let _ = std::process::Command::new("explorer").arg("https://login.tailscale.com/admin/users").spawn();
+                }
+            });
+        }
+        if ui.add_enabled(!self.busy(), egui::Button::new("Start hosting")).on_hover_text("Runs a private SixM server on this PC while the launcher is open.").clicked() {
+            match host::start(self.cfg.host_via, &self.cfg.sixm_name, &self.cfg.sixm_password) {
+                Ok(h) => {
+                    self.hosting = Some(h);
+                    self.cfg.sixm_server = format!("127.0.0.1:{}", host::PORT);
+                    changed = true;
+                }
+                Err(e) => self.note = Some((true, e)),
+            }
         }
         changed
     }

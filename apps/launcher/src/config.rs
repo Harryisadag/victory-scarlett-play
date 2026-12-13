@@ -185,6 +185,8 @@ pub struct Config {
     pub sixm_server: String,
     pub sixm_name: String,
     pub sixm_password: String,
+    /// How friends reach a server hosted here.
+    pub host_via: crate::host::Via,
 }
 
 impl Default for Config {
@@ -215,6 +217,7 @@ impl Default for Config {
             sixm_server: String::new(),
             sixm_name: String::new(),
             sixm_password: String::new(),
+            host_via: crate::host::Via::Playit,
         }
     }
 }
