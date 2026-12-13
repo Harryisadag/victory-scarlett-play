@@ -93,6 +93,8 @@ fn server_json(name: &str, password: &str) -> serde_json::Value {
         "password": password,
         // Private: not announced on SixM's public list.
         "masters": [],
+        // One clock and weather for everyone (SixM's plugin holds them while connected); 30 is the game's own pace.
+        "world": { "time": "12:00", "speed": 30, "weather": "sunny" },
     })
 }
 
