@@ -125,12 +125,15 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     if let Some(ours) = our_resources() {
         copy_dir(&ours, &dir.join("resources")).map_err(|e| format!("our resources: {e}"))?;
     }
-    // Deathmatch hands out pistols, which SixM's weapons resource allows only admins by default.
-    let weapons = dir.join("resources").join("weapons").join("server.luau");
-    if let Ok(text) = std::fs::read_to_string(&weapons) {
-        let open = text.replacen(r#"local access = "admins""#, r#"local access = "everyone""#, 1);
-        if open != text {
-            std::fs::write(&weapons, open).map_err(|e| e.to_string())?;
+    // A friends' server: everyone may take weapons (deathmatch hands out pistols) and /fix or /flip their car,
+    // which SixM's own resources allow only admins by default.
+    for (res, admin, all) in [("weapons", r#"local access = "admins""#, r#"local access = "everyone""#), ("car-tools", r#"local ACCESS = "admin""#, r#"local ACCESS = "all""#)] {
+        let script = dir.join("resources").join(res).join("server.luau");
+        if let Ok(text) = std::fs::read_to_string(&script) {
+            let open = text.replacen(admin, all, 1);
+            if open != text {
+                std::fs::write(&script, open).map_err(|e| e.to_string())?;
+            }
         }
     }
     let log = std::fs::File::create(dir.join("server.log")).map_err(|e| e.to_string())?;
