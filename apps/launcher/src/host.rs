@@ -114,7 +114,9 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     let dir = crate::config::home().join("sixm-server-p11");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let settings = dir.join("server.toml");
-    if !settings.is_file() {
+    // Every start, as SixM's hosting guide says: a newer server also updates its default resources (the races).
+    // shortcut: weapons and car-tools are edited below, so init keeps their old copies; restore them first if they lag.
+    {
         let out = Command::new(&exe).arg("init").current_dir(&dir).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output();
         if !out.as_ref().is_ok_and(|o| o.status.success()) || !settings.is_file() {
             return Err(format!("SixM server init failed: {}", out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_else(|e| e.to_string())));
@@ -122,6 +124,11 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     }
     let toml = std::fs::read_to_string(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&settings, private_toml(&toml, name)).map_err(|e| e.to_string())?;
+    // Resources earlier versions shipped and this one does not: they would still start.
+    for gone in ["vsp-race-fx", "vsp-online"] {
+        let old = dir.join("resources").join(gone);
+        if old.is_dir() { std::fs::remove_dir_all(&old).map_err(|e| format!("old resource {gone}: {e}"))?; }
+    }
     if let Some(ours) = our_resources() {
         copy_dir(&ours, &dir.join("resources")).map_err(|e| format!("our resources: {e}"))?;
     }
