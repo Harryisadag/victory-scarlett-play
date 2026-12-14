@@ -151,12 +151,13 @@ fn digest(log: &str, failed: bool) -> String {
     out
 }
 
-/// After a crash: the whole game log, then SixM's and ViceHook's (online sessions), user name blanked, the end of
+/// After a crash: the whole game log, then SixM's bridge, crash and spawn logs (online sessions), user name blanked, the end of
 /// each kept when they pass the relay's limit.
 fn full_logs(game: &std::path::Path, most: usize) -> String {
     let online = crate::sixm::online_dir();
     let mut out = String::new();
-    for (name, path) in [("game log", game.to_path_buf()), ("SixM.log", online.join("SixM").join("SixM.log")), ("ViceHook.log", online.join("ViceHook.log"))] {
+    let data = crate::sixm::data_dir();
+    for (name, path) in [("game log", game.to_path_buf()), ("sixm-host.log", online.join("sixm-host.log")), ("crashes.log", data.join("crashes.log")), ("sixm-spawn.log", data.join("sixm-spawn.log"))] {
         let Ok(bytes) = std::fs::read(&path) else { continue };
         let text = String::from_utf8_lossy(&bytes);
         let budget = (most - out.len().min(most)) / 2;

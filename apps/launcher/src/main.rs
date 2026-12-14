@@ -145,7 +145,6 @@ struct App {
     catalog: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<catalog::Entry>, String>>>>,
     catalog_note: std::sync::Arc<std::sync::Mutex<Option<(bool, String)>>>,
     catalog_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    sixm_list: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<sixm::Server>, String>>>>,
     /// "Verify game files" running or done: its summary.
     verify: Option<Arc<Mutex<Option<verify::Report>>>>,
     /// The window was minimised for a game session: restored when it ends.
@@ -190,7 +189,6 @@ impl App {
             reporting: None,
             rt_exe: rt::exe(),
             vodka_exe: vodka::exe(),
-            sixm_list: Default::default(),
             hosting: None,
             catalog: Default::default(),
             catalog_note: Default::default(),
@@ -1217,88 +1215,31 @@ impl App {
         }
     }
 
-    /// SixM: install its plugin into VISE, and pick the server the game joins.
+    /// SixM: pick the server the game joins (or none, and browse with F8 in game), and host one.
     fn ui_sixm(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        let Some(dir) = self.vodka_exe.as_deref().and_then(|e| e.parent()).map(std::path::Path::to_path_buf) else {
-            return false;
-        };
-        ui.label("SixM (github.com/rodyherrera/SixM, Apache-2.0): free-roam online with other players - everyone on their own PC with VODKA. It runs under VISE, so VISE and SixM.asi must both be on.");
-        if !sixm::installed(&dir) {
-            match sixm::bundled() {
-                Some(from) if vise::installed(&dir).is_some() => {
-                    if ui.add_enabled(!self.busy(), egui::Button::new("Install SixM")).clicked() {
-                        self.note = Some(match sixm::install(&dir, &from) {
-                            Ok(()) => (false, "SixM installed. Pick a server below.".into()),
-                            Err(e) => (true, e),
-                        });
-                    }
-                }
-                Some(_) => {
-                    ui.label(RichText::new("Install VISE first (above).").color(theme::TEXT_DIM));
-                }
-                None => {
-                    ui.label(RichText::new("sixm\\SixM.asi is not in this folder.").color(theme::TEXT_DIM));
-                }
-            }
+        ui.label("SixM (github.com/traidy2222/sixm, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with VODKA. In game, F8 opens the server browser and F9 the console.");
+        if !sixm::installed() {
+            ui.label(RichText::new("sixm\\sixm_host.dll and sixm\\sixm.dll are not in this folder.").color(theme::TEXT_DIM));
             return false;
         }
         changed |= self.ui_host(ui);
         ui.add_space(6.0);
         ui.label(RichText::new("Join a game").strong());
-        ui.label(RichText::new("Paste the code your host gave you into Server, then press Play.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Paste the address your host gave you into Server, or type browse to pick a public server with F8 in game, then press Play.").small().color(theme::TEXT_DIM));
         egui::Grid::new("sixm").num_columns(2).show(ui, |ui| {
             ui.label("Your name");
             changed |= ui.text_edit_singleline(&mut self.cfg.sixm_name).changed();
             ui.end_row();
             ui.label("Server");
-            changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.sixm_server).hint_text("host:port - empty to play offline")).changed();
-            ui.end_row();
-            ui.label("Password");
-            changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.sixm_password).password(true).hint_text("only if the server has one")).changed();
+            changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.sixm_server).hint_text("host:port, or browse - empty to play offline")).changed();
             ui.end_row();
         });
-        ui.add_space(4.0);
-        if ui.small_button("Show public servers").clicked() {
-            let slot = self.sixm_list.clone();
-            let ctx = ui.ctx().clone();
-            *slot.lock().unwrap() = None;
-            std::thread::spawn(move || {
-                *slot.lock().unwrap() = Some(sixm::listings());
-                ctx.request_repaint();
-            });
-        }
-        let list = self.sixm_list.lock().unwrap().clone();
-        match list {
-            Some(Ok(servers)) if servers.is_empty() => {
-                ui.label("No public servers right now.");
-            }
-            Some(Ok(servers)) => {
-                for s in servers {
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Use").clicked() {
-                            self.cfg.sixm_server = s.address.clone();
-                            changed = true;
-                        }
-                        let lock = if s.locked { " (password)" } else { "" };
-                        ui.label(format!("{}{lock} · {}/{} players · {}", s.name, s.players, s.max, s.address));
-                    });
-                }
-            }
-            Some(Err(e)) => {
-                ui.colored_label(theme::BAD, format!("Server list: {e}"));
-            }
-            None => {}
-        }
         ui.label(
-            RichText::new("Joins once you are in the world; changing the server here switches while the game runs. To play with a friend, one of you hosts a SixM server (see SixM's page) and the other types its address here. Only join servers you trust.")
+            RichText::new("Joins once you are in the world. Switching servers while playing: F8 in game. Online sessions turn VISE off and put it back after. Only join servers you trust.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        // The plugin re-reads connect.json when it changes: a new server is joined without a restart.
-        if changed && let Err(e) = sixm::write_connect(&dir, &self.cfg.sixm_server, &self.cfg.sixm_name, &self.cfg.sixm_password) {
-            self.note = Some((true, e));
-        }
         changed
     }
 
@@ -1437,7 +1378,7 @@ impl App {
             });
         }
         if ui.add_enabled(!self.busy(), egui::Button::new("Start hosting")).on_hover_text("Runs a private SixM server on this PC while the launcher is open.").clicked() {
-            match host::start(self.cfg.host_via, &self.cfg.sixm_name, &self.cfg.sixm_password) {
+            match host::start(self.cfg.host_via, &self.cfg.sixm_name) {
                 Ok(h) => {
                     self.hosting = Some(h);
                     self.cfg.sixm_server = format!("127.0.0.1:{}", host::PORT);

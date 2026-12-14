@@ -119,11 +119,12 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     } else {
         None
     };
-    if !cfg.coop && crate::sixm::installed(dir) {
-        if let Some(mods) = crate::sixm::online(dir, !cfg.sixm_server.trim().is_empty())? {
-            cmd.env("LARP_MODS_DIR", mods);
-        }
-        crate::sixm::write_connect(dir, &cfg.sixm_server, &cfg.sixm_name, &cfg.sixm_password)?;
+    if !cfg.coop
+        && crate::sixm::installed()
+        && let Some(mods) = crate::sixm::online(dir, !cfg.sixm_server.trim().is_empty())?
+    {
+        crate::sixm::write_settings(&cfg.sixm_server, &cfg.sixm_name)?;
+        cmd.env("LARP_MODS_DIR", mods).env("SIXM_CLIENT_DLL", crate::sixm::client_dll());
     }
     if cfg.coop {
         let coop_dir = run.parent().ok_or("no co-op folder")?;

@@ -1,33 +1,32 @@
-//! SixM (github.com/rodyherrera/SixM, Apache-2.0): free-roam online play on VODKA. Its `SixM.asi` is a ViceHook
-//! plugin, so it runs under VISE from `vodka\plugins` (VISE's ViceHook.dll exports every function it imports). The
-//! plugin joins the server named in `plugins\SixM\connect.json`, which the launcher writes before Play. Server mod
-//! downloads (SixM's own launcher feature) are left out: only the plugin built from source runs.
-//!
-//! Online sessions run SixM under ViceHook itself (github.com/0x000NULL/vicehook, MIT, built from source), not VISE:
-//! VISE's ViceHook `spawnPed` only queues a ped and hands back no handle, so SixM could not show other players.
-//! [`online`] puts ViceHook.dll and SixM.asi in their own mods folder (`LARP_MODS_DIR`) and parks VISE for the session.
+//! SixM (github.com/traidy2222/sixm, GPL-3.0-or-later, built from source): online play on VODKA. Its client is a Larp
+//! mod: `sixm_host.dll` is the mod API bridge for runners that only `LoadLibrary` their mods folder (VODKA does just
+//! that from `LARP_MODS_DIR`), and it starts `sixm\sixm.dll` beside it. In game, F8 opens SixM's server browser and
+//! F9 its console. ViceHook and VISE stay out of online sessions: ViceHook hooks the keyboard and pad SixM reads.
 
-use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const PLUGIN: &str = "SixM.asi";
-const MASTER: &str = "https://sixm.server.rodyherrera.com/listings";
+const HOST: &str = "sixm_host.dll";
+const CLIENT: &str = "sixm.dll";
 
-/// `sixm\SixM.asi` beside the launcher (release zip), built from SixM's source.
-pub fn bundled() -> Option<PathBuf> {
+/// `sixm\` beside the launcher (release zip), holding the two DLLs built from SixM's source.
+fn bundle() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    Some(me.parent()?.join("sixm").join(PLUGIN)).filter(|p| p.is_file())
+    Some(me.parent()?.join("sixm")).filter(|d| d.join(HOST).is_file() && d.join(CLIENT).is_file())
 }
 
-/// `sixm\vicehook\ViceHook.dll` beside the launcher.
-fn vicehook() -> Option<PathBuf> {
-    let me = std::env::current_exe().ok()?;
-    Some(me.parent()?.join("sixm").join("vicehook").join("ViceHook.dll")).filter(|p| p.is_file())
+pub fn installed() -> bool {
+    bundle().is_some()
 }
 
-/// The mods folder online sessions load (ViceHook.dll, SixM.asi, and SixM's files in `SixM\`).
+/// The mods folder online sessions load: only the bridge at the top, the client in `sixm\`.
 pub fn online_dir() -> PathBuf {
     crate::config::home().join("sixm-mods")
+}
+
+/// SixM's own data folder (fixed by SixM): name, last server, update switch.
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("larp").join("mods-data").join("sixm")
 }
 
 /// Marks VISE as parked by [`online`], so only a park of ours is undone.
@@ -47,16 +46,14 @@ pub fn online(vodka_dir: &Path, on: bool) -> Result<Option<PathBuf>, String> {
         }
         return Ok(None);
     }
-    let hook = vicehook().ok_or("online play needs sixm\\vicehook\\ViceHook.dll beside the launcher")?;
-    // The launcher's own copy first: an update replaces it, while `plugins\\` keeps whatever was installed first.
-    let plugin = bundled()
-        .into_iter()
-        .chain([vodka_dir.join("plugins").join(PLUGIN), vodka_dir.join("plugins").join(".disabled").join(PLUGIN)])
-        .find(|p| p.is_file())
-        .ok_or("SixM.asi is not installed")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::copy(&hook, dir.join("ViceHook.dll")).map_err(|e| format!("ViceHook: {e}"))?;
-    std::fs::copy(&plugin, dir.join(PLUGIN)).map_err(|e| format!("SixM: {e}"))?;
+    let from = bundle().ok_or("online play needs sixm\\sixm_host.dll and sixm\\sixm.dll beside the launcher")?;
+    std::fs::create_dir_all(dir.join("sixm")).map_err(|e| e.to_string())?;
+    // The old SixM (ViceHook + SixM.asi) must not load beside the new one.
+    for old in ["ViceHook.dll", "SixM.asi"] {
+        let _ = std::fs::remove_file(dir.join(old));
+    }
+    std::fs::copy(from.join(HOST), dir.join(HOST)).map_err(|e| format!("SixM host: {e}"))?;
+    std::fs::copy(from.join(CLIENT), dir.join("sixm").join(CLIENT)).map_err(|e| format!("SixM: {e}"))?;
     if crate::vise::enabled(vodka_dir) {
         crate::vise::set_enabled(vodka_dir, false).map_err(|e| format!("turning VISE off for online play: {e}"))?;
         std::fs::write(parked_marker(), "").map_err(|e| e.to_string())?;
@@ -64,63 +61,34 @@ pub fn online(vodka_dir: &Path, on: bool) -> Result<Option<PathBuf>, String> {
     Ok(Some(dir))
 }
 
-/// In VODKA's plugins folder (on or parked by VISE's plugin switches).
-pub fn installed(vodka_dir: &Path) -> bool {
-    crate::vise::plugins(vodka_dir).iter().any(|(n, _)| n.eq_ignore_ascii_case(PLUGIN))
+/// The client DLL the bridge must start (absolute, so it never picks another copy).
+pub fn client_dll() -> PathBuf {
+    online_dir().join("sixm").join(CLIENT)
 }
 
-pub fn install(vodka_dir: &Path, from: &Path) -> Result<(), String> {
-    let plugins = vodka_dir.join("plugins");
-    std::fs::create_dir_all(&plugins).map_err(|e| e.to_string())?;
-    std::fs::copy(from, plugins.join(PLUGIN)).map(|_| ()).map_err(|e| format!("SixM: {e}"))
+/// SixM's files for this session: our name, the server to join (empty or "browse": none, use F8), and no
+/// self-update, so the build stays the one made from source.
+pub fn write_settings(server: &str, name: &str) -> Result<(), String> {
+    write_settings_in(&data_dir(), server, name)
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct Server {
-    pub address: String,
-    pub name: String,
-    #[serde(default)]
-    pub players: u32,
-    #[serde(default)]
-    pub max: u32,
-    #[serde(default)]
-    pub locked: bool,
-}
-
-/// The public servers SixM's master list knows.
-pub fn listings() -> Result<Vec<Server>, String> {
-    #[derive(Deserialize)]
-    struct List {
-        data: Vec<Server>,
-    }
-    let mut resp = crate::update::agent().get(MASTER).call().map_err(|e| e.to_string())?;
-    let list: List = resp.body_mut().read_json().map_err(|e| e.to_string())?;
-    Ok(list.data)
-}
-
-/// Writes the plugin's `connect.json` (`server` empty: stay offline). Replaced whole, so the plugin never reads half.
-pub fn write_connect(vodka_dir: &Path, server: &str, name: &str, password: &str) -> Result<(), String> {
-    write_connect_in(&vodka_dir.join("plugins").join("SixM"), server, name, password)?;
-    // The online folder's copy only when it exists: the plugin there reads it live as well.
-    let online = online_dir().join("SixM");
-    if online_dir().is_dir() {
-        write_connect_in(&online, server, name, password)?;
-    }
-    Ok(())
-}
-
-fn write_connect_in(dir: &Path, server: &str, name: &str, password: &str) -> Result<(), String> {
+fn write_settings_in(dir: &Path, server: &str, name: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let some = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
-    let json = serde_json::json!({
-        "server": some(server),
-        "name": name.trim(),
-        "password": some(password),
-        "nametags": true,
-    });
-    let tmp = dir.join("connect.json.tmp");
-    std::fs::write(&tmp, json.to_string()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join("connect.json")).map_err(|e| e.to_string())
+    let put = |file: &str, text: &str| std::fs::write(dir.join(file), text).map_err(|e| format!("{file}: {e}"));
+    put("no-update.txt", "")?;
+    if !name.trim().is_empty() {
+        put("name.txt", name.trim())?;
+    }
+    let server = server.trim();
+    if server.is_empty() || server.eq_ignore_ascii_case("browse") {
+        return put("no-autojoin.txt", "");
+    }
+    put("last-server.txt", server)?;
+    put("last-server-mode.txt", "free")?;
+    match std::fs::remove_file(dir.join("no-autojoin.txt")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -128,22 +96,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connect_json_has_the_fields_the_plugin_reads() {
-        let d = std::env::temp_dir().join(format!("vsp-sixm-{}", std::process::id()));
-        write_connect(&d, " friend.example:7788 ", "Player", "").unwrap();
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join(r"plugins\SixM\connect.json")).unwrap()).unwrap();
-        assert_eq!(v["server"], "friend.example:7788");
-        assert_eq!(v["name"], "Player");
-        assert!(v["password"].is_null());
-        write_connect(&d, "", "Player", "").unwrap();
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join(r"plugins\SixM\connect.json")).unwrap()).unwrap();
-        assert!(v["server"].is_null(), "offline");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn master_list_parses() {
-        let s: Server = serde_json::from_str(r#"{"address":"a:7788","name":"n","desc":"","players":1,"max":2000,"version":"0.8.1","locked":false,"seenAt":"x"}"#).unwrap();
-        assert_eq!((s.address.as_str(), s.players, s.max), ("a:7788", 1, 2000));
+    fn a_server_is_joined_once_in_the_world_and_browse_joins_none() {
+        let dir = std::env::temp_dir().join(format!("vsp-sixm-{}", std::process::id()));
+        write_settings_in(&dir, " abc.ply.gg:41234 ", "Harry").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("last-server.txt")).unwrap(), "abc.ply.gg:41234");
+        assert_eq!(std::fs::read_to_string(dir.join("last-server-mode.txt")).unwrap(), "free");
+        assert_eq!(std::fs::read_to_string(dir.join("name.txt")).unwrap(), "Harry");
+        assert!(dir.join("no-update.txt").is_file() && !dir.join("no-autojoin.txt").exists());
+        write_settings_in(&dir, "browse", "").unwrap();
+        assert!(dir.join("no-autojoin.txt").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 //! Hosting a SixM server from this PC, so friends can join with one address and nothing else to install.
-//! The server is SixM's own (`sixm\server\server.js`, Apache-2.0) on the host's Node.js, private (not on SixM's
-//! public list). Friends reach it one of two ways:
+//! The server is SixM's own (`sixm\sixm-server.exe`, GPL-3.0, built from source), with our races and deathmatch as
+//! its resources (`sixm\resources\`), private (not on SixM's public list). Friends reach it one of two ways:
 //! - playit.gg (github.com/playit-cloud/playit-agent, BSD-2): `sixm\playitd.exe` relays a public UDP address to
 //!   the server. The first time, the host approves this PC once in the browser (playit's claim flow, its own API).
 //! - Tailscale: everyone is on the host's tailnet already; the address is the host's Tailscale IP.
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const PORT: u16 = 7788;
+pub const PORT: u16 = 30120;
 const PLAYIT_API: &str = "https://api.playit.gg";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -51,17 +51,17 @@ fn beside(rel: &str) -> Option<PathBuf> {
     Some(me.parent()?.join(rel)).filter(|p| p.exists())
 }
 
-pub fn server_js() -> Option<PathBuf> {
-    beside(r"sixm\server\server.js")
+pub fn server_exe() -> Option<PathBuf> {
+    beside(r"sixm\sixm-server.exe")
+}
+
+/// Our resources (races, deathmatch, commands), copied over the server's own each start.
+fn our_resources() -> Option<PathBuf> {
+    beside(r"sixm\resources")
 }
 
 pub fn playitd() -> Option<PathBuf> {
     beside(r"sixm\playitd.exe")
-}
-
-/// Node.js on PATH (the server's runtime; the host installs it once).
-pub fn has_node() -> bool {
-    Command::new("node").arg("--version").creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
 }
 
 fn tailscale_exe() -> Option<PathBuf> {
@@ -84,41 +84,57 @@ pub fn tailscale_ip() -> Result<String, String> {
     Ok(ip)
 }
 
-fn server_json(name: &str, password: &str) -> serde_json::Value {
-    serde_json::json!({
-        "name": if name.trim().is_empty() { "SixM server" } else { name.trim() },
-        "desc": "",
-        "motd": "",
-        "port": PORT,
-        "max": 16,
-        "password": password,
-        // Private: not announced on SixM's public list.
-        "masters": [],
-        // One clock and weather for everyone (SixM's plugin holds them while connected); 30 is the game's own pace.
-        "world": { "time": "12:00", "speed": 30, "weather": "sunny" },
-        // Shared traffic (SixM): the first player's game sends its nearby cars, the others show copies of them.
-        "traffic": true,
-        // Real damage between players (SixM).
-        "pvp": true,
-        // Races made in game with /race new, kept next to server.json.
-        "races": "races.json",
-    })
+/// `server.toml` as `sixm-server init` writes it, made private (anyone with the address, not listed, no UPnP: friends
+/// come in through playit or Tailscale) and named.
+fn private_toml(toml: &str, name: &str) -> String {
+    let name = if name.trim().is_empty() { "SixM server".to_owned() } else { name.trim().replace(['"', '\\'], "") };
+    toml.lines()
+        .map(|l| match l.split('=').next().map(str::trim) {
+            Some("who") => r#"who = "private""#.to_owned(),
+            Some("open_port") => "open_port = false".to_owned(),
+            Some("name") => format!("name = \"{name}\""),
+            _ => l.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() { copy_dir(&src, &dst)? } else { std::fs::copy(&src, &dst).map(|_| ())? }
+    }
+    Ok(())
 }
 
 /// Starts the server, then the way in for friends; `state` fills in as it goes.
-pub fn start(via: Via, name: &str, password: &str) -> Result<Hosting, String> {
-    let js = server_js().ok_or(r"sixm\server\server.js is not in this folder")?;
-    if !has_node() {
-        return Err("Hosting needs Node.js: install it from nodejs.org (LTS), then try again".into());
-    }
-    let dir = crate::config::home().join("sixm-server");
+pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
+    let exe = server_exe().ok_or(r"sixm\sixm-server.exe is not in this folder")?;
+    let dir = crate::config::home().join("sixm-server-p11");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let settings = dir.join("server.json");
-    std::fs::write(&settings, server_json(name, password).to_string()).map_err(|e| e.to_string())?;
+    let settings = dir.join("server.toml");
+    if !settings.is_file() {
+        let out = Command::new(&exe).arg("init").current_dir(&dir).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output();
+        if !out.as_ref().is_ok_and(|o| o.status.success()) || !settings.is_file() {
+            return Err(format!("SixM server init failed: {}", out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_else(|e| e.to_string())));
+        }
+    }
+    let toml = std::fs::read_to_string(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&settings, private_toml(&toml, name)).map_err(|e| e.to_string())?;
+    if let Some(ours) = our_resources() {
+        copy_dir(&ours, &dir.join("resources")).map_err(|e| format!("our resources: {e}"))?;
+    }
+    // Deathmatch hands out pistols, which SixM's weapons resource allows only admins by default.
+    let weapons = dir.join("resources").join("weapons").join("server.luau");
+    if let Ok(text) = std::fs::read_to_string(&weapons) {
+        let open = text.replacen(r#"local access = "admins""#, r#"local access = "everyone""#, 1);
+        if open != text {
+            std::fs::write(&weapons, open).map_err(|e| e.to_string())?;
+        }
+    }
     let log = std::fs::File::create(dir.join("server.log")).map_err(|e| e.to_string())?;
-    let server = Command::new("node")
-        .arg(js)
-        .env("SERVER_SETTINGS", &settings)
+    let server = Command::new(&exe)
         .current_dir(&dir)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -276,7 +292,7 @@ mod tests {
     fn finds_the_udp_tunnel_to_the_server() {
         let run = serde_json::json!({"tunnels": [
             {"proto": "tcp", "local_port": 25565, "assigned_domain": "mc.ply.gg", "custom_domain": null, "port": {"from": 1, "to": 1}},
-            {"proto": "udp", "local_port": 7788, "assigned_domain": "abc.ply.gg", "custom_domain": null, "port": {"from": 41234, "to": 41234}}
+            {"proto": "udp", "local_port": 30120, "assigned_domain": "abc.ply.gg", "custom_domain": null, "port": {"from": 41234, "to": 41234}}
         ]});
         assert_eq!(tunnel_address(&run).as_deref(), Some("abc.ply.gg:41234"));
         assert_eq!(tunnel_address(&serde_json::json!({"tunnels": []})), None);
@@ -288,9 +304,13 @@ mod tests {
         assert_eq!(t["origin"]["type"], "agent");
         assert_eq!(t["origin"]["data"]["agent_id"], "5c3cd149-7b97-45b0-af9a-dddaccc602a9");
         assert!(t["tunnel_description"].is_string());
-        assert_eq!(t["origin"]["data"]["local_port"], 7788);
+        assert_eq!(t["origin"]["data"]["local_port"], 30120);
         assert_eq!(t["port_type"], "udp");
-        let s = server_json(" ", "pw");
-        assert_eq!((s["name"].as_str(), s["port"].as_u64(), s["masters"].as_array().map(Vec::len)), (Some("SixM server"), Some(7788), Some(0)));
+    }
+
+    #[test]
+    fn the_server_is_private_and_named() {
+        let toml = "who = \"home\"\nopen_port = true\nbind = \"0.0.0.0:30120\"\n[list]\nname = \"my sixm server\"\ntags = []";
+        assert_eq!(private_toml(toml, " Harry\" "), "who = \"private\"\nopen_port = false\nbind = \"0.0.0.0:30120\"\n[list]\nname = \"Harry\"\ntags = []");
     }
 }
