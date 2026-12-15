@@ -271,7 +271,29 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
         let rt = cfg.engine == Engine::NvidiaRt;
         let started_at = std::time::SystemTime::now();
         let cmd = if cfg.engine == Engine::Vodka {
-            // (VODKA builds its shaders as it plays: about 37 min of loading screens on its first start, then cached.)
+            // A new VODKA build translates its shaders again: once, here with a progress line, instead of in the game.
+            let marker = crate::vodka::prepared_marker(&exe, &cfg);
+            if !marker.exists() {
+                say(s, "Preparing shaders for this VODKA build", "Once per update: the shaders your sessions used. Several minutes.", -1.0);
+                let prepare = crate::vodka::prepare_command(&exe, &cfg)?;
+                let mut child = game::spawn_logged(prepare, config::logs_dir().join("vodka-prepare.log"), Arc::new(Mutex::new(Watch::default())), None)
+                    .map_err(|e| format!("could not prepare shaders: {e}"))?;
+                loop {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        game::kill_tree(&mut child);
+                        return Err("stopped".into());
+                    }
+                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                        // A failed preparation only costs the old way (built while playing): play anyway.
+                        if status.success() {
+                            let _ = std::fs::create_dir_all(marker.parent().unwrap_or(&marker));
+                            let _ = std::fs::write(&marker, "prepared\n");
+                        }
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
             crate::vodka::play_command(&exe, &cfg)?
         } else if rt {
             let mut cmd = crate::rt::play_command(&exe, &cfg)?;

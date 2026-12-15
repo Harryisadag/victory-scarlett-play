@@ -85,6 +85,25 @@ fn resolution((w, h): (u32, u32)) -> Option<String> {
 /// The `vodka.exe run` command for the game in `cfg`. Any LARP_* the launcher was started with is dropped, so a stray
 /// variable cannot change a session; saves go to the launcher's saves folder (shared with the other layers).
 pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
+    command(exe, cfg, false)
+}
+
+/// `vodka.exe prepare-shaders` with the very environment a session gets (the shader cache is keyed by it, mods
+/// folder included): rebuilds the translations and the pipelines earlier sessions drew ("balanced"), not every one.
+pub fn prepare_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
+    command(exe, cfg, true)
+}
+
+/// Whether this VODKA build's shaders were prepared already (a marker per build, in its cache).
+pub fn prepared_marker(exe: &Path, cfg: &Config) -> PathBuf {
+    let stamp = std::fs::metadata(exe)
+        .map(|m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+        .unwrap_or_default();
+    let cache = if !cfg.coop && cfg.whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
+    cache.join(format!("prepared-{stamp}"))
+}
+
+fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
     let game_dir = cfg.game_dir.as_ref().ok_or("no game folder")?;
     let dir = exe.parent().ok_or("vodka.exe has no folder")?;
     let whiskey = !cfg.coop && cfg.whiskey;
@@ -101,9 +120,13 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
             cmd.env_remove(k);
         }
     }
-    cmd.arg("run").arg(crate::game::game_exe(game_dir)).arg("--execute");
-    if cfg.rt.series_s {
-        cmd.args(["--console", "series-s"]);
+    if prepare {
+        cmd.arg("prepare-shaders").arg(game_dir).args(["--prepare-mode", "balanced"]);
+    } else {
+        cmd.arg("run").arg(crate::game::game_exe(game_dir)).arg("--execute");
+        if cfg.rt.series_s {
+            cmd.args(["--console", "series-s"]);
+        }
     }
     // Whiskey's translated shaders differ, so it keeps its own cache instead of evicting VODKA's.
     let cache = if whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
@@ -158,6 +181,17 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepare_runs_balanced_with_the_sessions_environment() {
+        let cfg = Config { game_dir: Some(PathBuf::from(r"D:\Game")), ..Config::default() };
+        let exe = Path::new(r"C:\x\vodka\vodka.exe");
+        let (prepare, play) = (prepare_command(exe, &cfg).unwrap(), play_command(exe, &cfg).unwrap());
+        let args: Vec<_> = prepare.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["prepare-shaders", r"D:\Game", "--prepare-mode", "balanced"]);
+        let envs = |c: &Command| c.get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect::<Vec<_>>();
+        assert_eq!(envs(&prepare), envs(&play), "the shader cache is keyed by the environment");
+    }
 
     #[test]
     fn the_monitor_sets_the_resolution() {
