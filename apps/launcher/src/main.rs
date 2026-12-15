@@ -448,52 +448,48 @@ impl eframe::App for App {
         }
         self.ui_consent(ctx);
 
-        // The header: name, version and the tabs.
-        egui::TopBottomPanel::top("header").frame(egui::Frame::new().fill(theme::HEADER).inner_margin(egui::Margin::symmetric(16, 10))).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("VICTORY").size(24.0).strong().color(theme::ACCENT));
-                ui.label(RichText::new("scarlett-play").size(24.0).color(theme::TEXT_DIM));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("v{}", update::VERSION)).color(theme::TEXT_DIM));
-                    if self.job.is_some() {
-                        ui.add(egui::Spinner::new().color(theme::ACCENT));
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
+        // The sidebar: the name, the pages as pills, and at the bottom the version, updates and logs.
+        egui::SidePanel::left("nav").exact_width(210.0).resizable(false).show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::HEADER).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).inner_margin(egui::Margin::symmetric(14, 18)))
+            .show(ctx, |ui| {
+                ui.label(RichText::new("VICTORY").size(26.0).strong().color(theme::ACCENT));
+                ui.label(RichText::new("scarlett-play").size(14.0).color(theme::TEXT_DIM));
+                ui.add_space(26.0);
                 for tab in Tab::ALL {
                     let on = self.tab == tab;
-                    let text = RichText::new(tab.label()).size(15.0).color(if on { Color32::WHITE } else { theme::TEXT_DIM });
+                    let text = RichText::new(tab.label()).size(15.0).strong().color(if on { theme::BACKGROUND } else { theme::TEXT_DIM });
                     let button = egui::Button::new(text)
-                        .fill(if on { theme::ACCENT_DARK } else { Color32::TRANSPARENT })
+                        .fill(if on { Color32::WHITE } else { Color32::TRANSPARENT })
                         .stroke(egui::Stroke::NONE)
-                        .min_size(egui::vec2(0.0, 30.0));
+                        .corner_radius(egui::CornerRadius::same(20))
+                        .min_size(egui::vec2(ui.available_width(), 40.0));
                     if ui.add(button).clicked() {
                         self.tab = tab;
                     }
                 }
-            });
-        });
-
-        // The footer: where things are kept, and the links.
-        egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(theme::HEADER).inner_margin(egui::Margin::symmetric(16, 6))).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.small_button("Logs").on_hover_text("Open the logs folder").clicked() {
-                    let _ = std::fs::create_dir_all(config::logs_dir());
-                    let _ = std::process::Command::new("explorer").arg(config::logs_dir()).spawn();
-                }
-                if ui.add_enabled(!matches!(self.update, UpdateState::Checking(_) | UpdateState::Installing(_)), egui::Button::new("Check for updates").small()).clicked() {
-                    self.start_update_check();
-                }
-                ui.hyperlink_to("Project page", format!("https://github.com/{}", update::REPO));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("Caches and saves: {}", config::home().display())).small().color(theme::TEXT_DIM));
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.label(RichText::new(format!("Caches and saves:\n{}", config::home().display())).small().color(theme::TEXT_DIM));
+                    ui.hyperlink_to("Project page", format!("https://github.com/{}", update::REPO));
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Logs").on_hover_text("Open the logs folder").clicked() {
+                            let _ = std::fs::create_dir_all(config::logs_dir());
+                            let _ = std::process::Command::new("explorer").arg(config::logs_dir()).spawn();
+                        }
+                        if ui.add_enabled(!matches!(self.update, UpdateState::Checking(_) | UpdateState::Installing(_)), egui::Button::new("Check for updates").small()).clicked() {
+                            self.start_update_check();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("v{}", update::VERSION)).color(theme::TEXT_DIM));
+                        if self.job.is_some() {
+                            ui.add(egui::Spinner::new().color(theme::ACCENT));
+                        }
+                    });
                 });
             });
-        });
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(22, 18))).show(ctx, |ui| {
+            theme::glow(ui.painter(), ui.max_rect().expand(22.0));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 self.ui_update_banner(ui);
                 match self.tab {
@@ -609,13 +605,16 @@ impl Tab {
 mod theme {
     use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 
-    pub const ACCENT: Color32 = Color32::from_rgb(236, 72, 153);
-    pub const ACCENT_DARK: Color32 = Color32::from_rgb(157, 36, 103);
-    pub const TEAL: Color32 = Color32::from_rgb(45, 212, 191);
-    pub const BACKGROUND: Color32 = Color32::from_rgb(22, 22, 30);
-    pub const HEADER: Color32 = Color32::from_rgb(15, 15, 21);
-    pub const CARD: Color32 = Color32::from_rgb(32, 32, 44);
-    pub const TEXT_DIM: Color32 = Color32::from_rgb(150, 150, 170);
+    // Near-black glass with a purple accent and a pink flare.
+    pub const ACCENT: Color32 = Color32::from_rgb(154, 60, 255);
+    pub const ACCENT_DARK: Color32 = Color32::from_rgb(122, 31, 224);
+    pub const FLARE: Color32 = Color32::from_rgb(255, 79, 216);
+    pub const TEAL: Color32 = Color32::from_rgb(185, 138, 255);
+    pub const BACKGROUND: Color32 = Color32::from_rgb(11, 11, 12);
+    pub const HEADER: Color32 = Color32::from_rgb(17, 17, 19);
+    pub const CARD: Color32 = Color32::from_rgb(24, 24, 27);
+    pub const LINE: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
+    pub const TEXT_DIM: Color32 = Color32::from_rgb(133, 133, 140);
     pub const BAD: Color32 = Color32::from_rgb(239, 90, 80);
     pub const WARN: Color32 = Color32::from_rgb(232, 176, 60);
     pub const GOOD: Color32 = Color32::from_rgb(80, 200, 120);
@@ -637,22 +636,34 @@ mod theme {
             v.hyperlink_color = TEAL;
             v.selection.bg_fill = ACCENT_DARK;
             v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-            v.window_corner_radius = CornerRadius::same(10);
+            v.window_corner_radius = CornerRadius::same(16);
             for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
-                w.corner_radius = CornerRadius::same(6);
+                w.corner_radius = CornerRadius::same(10);
             }
-            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(58, 52, 72);
+            v.widgets.inactive.weak_bg_fill = Color32::from_rgb(36, 36, 40);
+            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 44, 66);
             v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
             v.widgets.active.weak_bg_fill = ACCENT_DARK;
         });
+    }
+
+    /// A soft purple and pink glow behind the page, as rings fading out.
+    pub fn glow(painter: &egui::Painter, rect: egui::Rect) {
+        for (center, color, radius) in [(rect.left_top() + egui::vec2(rect.width() * 0.2, 0.0), ACCENT, rect.width() * 0.55), (rect.right_bottom(), FLARE, rect.width() * 0.45)] {
+            for i in 0..24 {
+                let f = 1.0 - i as f32 / 24.0;
+                painter.circle_filled(center, radius * f, color.gamma_multiply(0.012));
+            }
+        }
     }
 
     /// A rounded panel around a group of settings, with its title.
     pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         egui::Frame::new()
             .fill(CARD)
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(14))
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(egui::RichText::new(title).size(16.0).strong().color(Color32::WHITE));
@@ -887,8 +898,9 @@ impl App {
         ui.horizontal(|ui| {
             let play = egui::Button::new(RichText::new("▶   PLAY").size(24.0).strong().color(Color32::WHITE))
                 .fill(if can { theme::ACCENT } else { theme::CARD })
+                .stroke(if can { egui::Stroke::new(1.0_f32, theme::FLARE.gamma_multiply(0.6)) } else { egui::Stroke::NONE })
                 .min_size(egui::vec2(240.0, 56.0))
-                .corner_radius(egui::CornerRadius::same(12));
+                .corner_radius(egui::CornerRadius::same(28));
             let r = ui.add_enabled(can, play);
             let r = if setup_done {
                 r
