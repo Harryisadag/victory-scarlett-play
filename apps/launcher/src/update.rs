@@ -31,6 +31,14 @@ pub fn newer(theirs: &str, ours: &str) -> bool {
     parse(theirs) > parse(ours)
 }
 
+/// The notes of this launcher's own release (What's new).
+pub fn notes(version: &str) -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/v{version}");
+    let mut resp = agent().get(&url).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
+    let v: serde_json::Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
+    Ok(v["body"].as_str().unwrap_or_default().chars().take(3000).collect())
+}
+
 /// The newest release, if it is newer than this launcher.
 pub fn check() -> Result<Option<Release>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");

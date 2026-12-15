@@ -387,6 +387,33 @@ pub fn alive(pid: u32) -> bool {
     }
 }
 
+/// The ids of running processes named one of `names` (file names, any case), from `tasklist`.
+pub fn running(names: &[String]) -> Vec<u32> {
+    let out = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output();
+    out.map(|o| pids_in(&String::from_utf8_lossy(&o.stdout), names)).unwrap_or_default()
+}
+
+/// `tasklist /FO CSV /NH` lines are `"name","pid",...`.
+fn pids_in(csv: &str, names: &[String]) -> Vec<u32> {
+    csv.lines()
+        .filter_map(|l| {
+            let mut f = l.split("\",\"").map(|s| s.trim_matches('"'));
+            let (name, pid) = (f.next()?, f.next()?.parse().ok()?);
+            names.iter().any(|n| n.eq_ignore_ascii_case(name)).then_some(pid)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod running_tests {
+    #[test]
+    fn finds_game_processes_by_name() {
+        let csv = "\"System\",\"4\",\"Services\",\"0\",\"1 K\"\r\n\"Vodka.exe\",\"812\",\"Console\",\"1\",\"9 K\"\r\n\"notvodka.exe\",\"9\",\"Console\",\"1\",\"9 K\"\r\n";
+        assert_eq!(super::pids_in(csv, &["vodka.exe".into()]), vec![812]);
+        assert!(super::pids_in("", &["vodka.exe".into()]).is_empty());
+    }
+}
+
 /// Ends process `pid` and every process it started (Stop the game, for a game that restarted itself).
 pub fn end(pid: u32) {
     let _ = Command::new("taskkill")

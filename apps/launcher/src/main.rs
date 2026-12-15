@@ -141,6 +141,11 @@ struct App {
     /// SixM's public server list, fetched on a thread when asked for.
     /// A SixM server hosted from this PC (stopped when dropped).
     hosting: Option<host::Hosting>,
+    /// This version's release notes, fetched once at start.
+    whats_new: Arc<Mutex<Option<String>>>,
+    /// Game processes still running with no game started from here (a crash that left one), checked every few seconds.
+    leftover: Arc<Mutex<Vec<u32>>>,
+    leftover_at: std::time::Instant,
     /// The mod catalogue (loaded when asked for) and the last install's outcome; `catalog_busy` while one runs.
     catalog: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<catalog::Entry>, String>>>>,
     catalog_note: std::sync::Arc<std::sync::Mutex<Option<(bool, String)>>>,
@@ -190,6 +195,9 @@ impl App {
             rt_exe: rt::exe(),
             vodka_exe: vodka::exe(),
             hosting: None,
+            whats_new: Arc::default(),
+            leftover: Arc::default(),
+            leftover_at: std::time::Instant::now(),
             catalog: Default::default(),
             catalog_note: Default::default(),
             catalog_busy: Default::default(),
@@ -231,6 +239,8 @@ impl App {
         app.record_opening = !jobs::recorded(&app.cfg);
         if app.cfg.check_updates {
             app.start_update_check();
+            let notes = app.whats_new.clone();
+            std::thread::spawn(move || if let Ok(n) = update::notes(update::VERSION) { *notes.lock().unwrap() = Some(n) });
         }
         app
     }
@@ -240,6 +250,44 @@ impl App {
         let s = slot.clone();
         std::thread::spawn(move || *s.lock().unwrap() = Some(update::check()));
         self.update = UpdateState::Checking(slot);
+    }
+
+    /// A game still running though none was started from here: offer to close it.
+    fn ui_leftover(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.job, Some((JobKind::Play, _))) {
+            return;
+        }
+        if self.leftover_at.elapsed() > std::time::Duration::from_secs(4) {
+            self.leftover_at = std::time::Instant::now();
+            let names: Vec<String> = [&self.exe, &self.rt_exe, &self.vodka_exe].into_iter().flatten()
+                .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect();
+            let slot = self.leftover.clone();
+            std::thread::spawn(move || *slot.lock().unwrap() = game::running(&names));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(4));
+        let pids = self.leftover.lock().unwrap().clone();
+        if pids.is_empty() {
+            return;
+        }
+        theme::card(ui, "The game is still running", |ui| {
+            ui.label(RichText::new("A game from before (a crash or a closed window can leave one) holds the memory and the saves. Close it before you play again.").color(theme::TEXT_DIM));
+            if ui.button("Close the game").clicked() {
+                pids.iter().for_each(|&pid| game::end(pid));
+                self.leftover.lock().unwrap().clear();
+            }
+        });
+        ui.add_space(10.0);
+    }
+
+    /// What changed in this version, from its release notes.
+    fn ui_whats_new(&self, ui: &mut egui::Ui) {
+        let Some(notes) = self.whats_new.lock().unwrap().clone().filter(|n| !n.trim().is_empty()) else { return };
+        ui.add_space(12.0);
+        theme::card(ui, &format!("What's new in v{}", update::VERSION), |ui| {
+            egui::ScrollArea::vertical().id_salt("whats_new").max_height(160.0).show(ui, |ui| {
+                ui.label(RichText::new(notes).color(theme::TEXT_DIM));
+            });
+        });
     }
 
     /// The victory.exe of the chosen layer.
@@ -454,7 +502,19 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.label(RichText::new("VICTORY").size(26.0).strong().color(theme::ACCENT));
                 ui.label(RichText::new("scarlett-play").size(14.0).color(theme::TEXT_DIM));
-                ui.add_space(26.0);
+                ui.add_space(10.0);
+                let (status, color) = match &self.job {
+                    Some((JobKind::Play, _)) => ("Playing", theme::GOOD),
+                    Some(_) => ("Working", theme::WARN),
+                    None if self.hosting.is_some() => ("Hosting for friends", theme::ACCENT),
+                    None => ("Ready", theme::TEXT_DIM),
+                };
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, color);
+                    ui.label(RichText::new(status).size(13.0).color(color));
+                });
+                ui.add_space(16.0);
                 for tab in Tab::ALL {
                     let on = self.tab == tab;
                     let text = RichText::new(tab.label()).size(15.0).strong().color(if on { theme::BACKGROUND } else { theme::TEXT_DIM });
@@ -493,7 +553,10 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 self.ui_update_banner(ui);
                 match self.tab {
-                    Tab::Play => self.ui_play(ctx, ui),
+                    Tab::Play => {
+                        self.ui_play(ctx, ui);
+                        self.ui_whats_new(ui);
+                    }
                     Tab::Graphics => self.ui_settings(ui, Self::ui_graphics),
                     Tab::Controls => self.ui_settings(ui, Self::ui_controls),
                     Tab::Saves => self.ui_saves(ui),
@@ -690,6 +753,7 @@ impl App {
     /// The Play page: the folder, the layer, what will run, the warnings and the Play button.
     fn ui_play(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let busy = self.busy();
+        self.ui_leftover(ui);
         theme::card(ui, "Game", |ui| {
             ui.horizontal(|ui| {
                 match &self.cfg.game_dir {
