@@ -76,6 +76,12 @@ pub fn get_runtimes_command(exe: &Path, nvidia: bool) -> Command {
     cmd
 }
 
+/// `LARP_RESOLUTION` for a monitor of `w` x `h`: VODKA's own sizes only (an unlisted one would be refused).
+fn resolution((w, h): (u32, u32)) -> Option<String> {
+    const SIZES: [(u32, u32); 11] = [(3840, 2400), (3840, 2160), (3440, 1440), (2560, 1600), (2560, 1440), (1920, 1200), (1920, 1080), (1680, 1050), (1664, 936), (1280, 800), (1280, 720)];
+    SIZES.contains(&(w, h)).then(|| format!("{w}x{h}"))
+}
+
 /// The `vodka.exe run` command for the game in `cfg`. Any LARP_* the launcher was started with is dropped, so a stray
 /// variable cannot change a session; saves go to the launcher's saves folder (shared with the other layers).
 pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
@@ -102,6 +108,10 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
     // Whiskey's translated shaders differ, so it keeps its own cache instead of evicting VODKA's.
     let cache = if whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
     cmd.env("LARP_DATA_DIR", config::saves_dir()).env("LARP_CACHE_DIR", cache);
+    // The Series X title draws at 4K whatever the monitor: the monitor's own size, where VODKA offers it.
+    if let Some(size) = resolution(crate::hardware::screen()) {
+        cmd.env("LARP_RESOLUTION", size);
+    }
     if whiskey {
         cmd.env("LARP_SHADER_REPLACE", dir.join("whiskey-shader-replace"));
     }
@@ -148,6 +158,14 @@ pub fn play_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_monitor_sets_the_resolution() {
+        assert_eq!(resolution((1920, 1080)).as_deref(), Some("1920x1080"));
+        assert_eq!(resolution((3840, 2160)).as_deref(), Some("3840x2160"));
+        assert_eq!(resolution((2560, 1080)), None, "not one of VODKA's");
+        assert_eq!(resolution((0, 0)), None);
+    }
 
     #[test]
     fn play_command_drops_stray_larp_variables_and_points_at_our_folders() {

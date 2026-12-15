@@ -283,7 +283,7 @@ pub fn set_tdr_delay_10() -> Result<(), String> {
 }
 
 /// The main monitor's current mode, in pixels.
-fn screen() -> (u32, u32) {
+pub fn screen() -> (u32, u32) {
     use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
     // SAFETY: a zeroed DEVMODEW with its size set; null names the main display.
     unsafe {
