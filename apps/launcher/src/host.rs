@@ -99,6 +99,19 @@ fn private_toml(toml: &str, name: &str) -> String {
         .join("\n")
 }
 
+/// A SixM identity's public key, as admins.txt lists keys: SixM keeps ring's 83-byte Ed25519 PKCS#8 v2,
+/// which ends with the public key.
+fn public_key(identity: &[u8]) -> Option<String> {
+    (identity.len() == 83).then(|| identity[51..].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `admins` with `key` added, or None when it is already there.
+fn with_admin(admins: &str, key: &str) -> Option<String> {
+    if admins.lines().any(|l| l.split('#').next().unwrap_or("").trim() == key) { return None; }
+    let sep = if admins.is_empty() || admins.ends_with('\n') { "" } else { "\n" };
+    Some(format!("{admins}{sep}{key} # the host (victory-scarlett-play)\n"))
+}
+
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
@@ -121,6 +134,12 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
         if !out.as_ref().is_ok_and(|o| o.status.success()) || !settings.is_file() {
             return Err(format!("SixM server init failed: {}", out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_else(|e| e.to_string())));
         }
+    }
+    // The host runs its own server's admin commands (/time, /weather, /race new): its key in admins.txt.
+    if let Ok(identity) = std::fs::read(crate::sixm::data_dir().join("identity.key")) && let Some(key) = public_key(&identity) {
+        let file = dir.join("admins.txt");
+        let admins = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Some(more) = with_admin(&admins, &key) { std::fs::write(&file, more).map_err(|e| format!("admins.txt: {e}"))?; }
     }
     let toml = std::fs::read_to_string(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&settings, private_toml(&toml, name)).map_err(|e| e.to_string())?;
@@ -297,6 +316,19 @@ fn api(secret: Option<&str>, path: &str, body: serde_json::Value) -> Result<serd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_is_added_to_admins_once() {
+        let mut id = vec![0u8; 51];
+        id.extend([0xab; 32]);
+        let key = public_key(&id).unwrap();
+        assert_eq!(key, "ab".repeat(32));
+        assert_eq!(public_key(&id[1..]), None, "another format is left alone");
+        let added = with_admin("# header\n", &key).unwrap();
+        assert_eq!(added, format!("# header\n{key} # the host (victory-scarlett-play)\n"));
+        assert_eq!(with_admin(&added, &key), None);
+        assert!(with_admin("# header", &key).unwrap().starts_with("# header\n"));
+    }
 
     #[test]
     fn finds_the_udp_tunnel_to_the_server() {
