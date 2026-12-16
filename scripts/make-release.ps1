@@ -16,9 +16,10 @@
 #                       asks that the release name the exact source, so an untagged or changed checkout is refused
 #   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (only when given;
 #                       off by default); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
+#   -SixmDir <folder>  the SixM files to ship (default: the live copy's, dist\victory-scarlett-play\sixm)
 param([switch] $Publish, [string] $Relay = $(if ($env:VSP_RELAY) { $env:VSP_RELAY } else { 'https://victory-scarlett-relay.htspam1.workers.dev' }), [string] $Notes = '',
     [string] $RtTree = '', [string] $VodkaTree = '', [string] $WhiskeyTree = '',
-    [string] $VrTree = '', [string] $OpenXrTree = '')
+    [string] $VrTree = '', [string] $OpenXrTree = '', [string] $SixmDir = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -146,8 +147,8 @@ if ($whiskey) {
 # Co-op (vodka-coop: VODKA + 4PlayersCoop, with its licences and SOURCE.txt) and SixM (plugin, server, playitd) as
 # assembled in the test copy; the D3D12 runtime the launcher copies into vodka-coop on play is never shipped.
 foreach ($extra in 'vodka-coop', 'sixm', 'truekeys') {
-    $from = Join-Path $root "dist\victory-scarlett-play\$extra"
-    if (Test-Path $from) { Copy-Item -Recurse $from $stage; Remove-Item -Recurse -Force (Join-Path $stage "$extra\D3D12") -ErrorAction SilentlyContinue }
+    $from = if ($extra -eq 'sixm' -and $SixmDir) { $SixmDir } else { Join-Path $root "dist\victory-scarlett-play\$extra" }
+    if (Test-Path $from) { Copy-Item -Recurse $from (Join-Path $stage $extra); Remove-Item -Recurse -Force (Join-Path $stage "$extra\D3D12") -ErrorAction SilentlyContinue }
 }
 Copy-Item (Join-Path $target 'release\launcher.exe') (Join-Path $stage 'Launcher.exe')
 Copy-Item LICENSE $stage
