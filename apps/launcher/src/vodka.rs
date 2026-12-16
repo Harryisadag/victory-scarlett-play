@@ -5,6 +5,7 @@
 //! checks each file's pinned SHA-256; they are never shipped here.
 
 use crate::config::{self, Config};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -104,9 +105,8 @@ pub fn prepare_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
 /// Whether this VODKA build's shaders were prepared already (a marker per build, in its cache).
 pub fn prepared_marker(exe: &Path, cfg: &Config) -> PathBuf {
     let vr = if !cfg.coop && cfg.vr { vr_exe(exe) } else { None };
-    let stamp = std::fs::metadata(vr.as_deref().unwrap_or(exe))
-        .map(|m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
-        .unwrap_or_default();
+    // By content: an update gives every file a new date, also a vodka.exe that did not change.
+    let stamp = std::fs::read(vr.as_deref().unwrap_or(exe)).map(|b| Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default();
     let cache = if !cfg.coop && !cfg.vr && cfg.whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
     cache.join(format!("prepared-{stamp}"))
 }
@@ -289,6 +289,9 @@ mod tests {
         assert_eq!(env(&cmd, "LARP_CACHE_DIR"), Some(config::vodka_cache_dir()));
         assert_eq!(env(&play_command(&exe, &flat).unwrap(), "LARP_VR"), None, "never without the choice");
         assert_ne!(prepared_marker(&exe, &cfg), prepared_marker(&exe, &flat), "prepared once for each");
+        let before = prepared_marker(&exe, &flat);
+        std::fs::File::options().write(true).open(&exe).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert_eq!(prepared_marker(&exe, &flat), before, "an update's new file date is not a new VODKA");
         let _ = std::fs::remove_dir_all(&root);
     }
 
