@@ -28,6 +28,13 @@ pub fn whiskey_exe(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join("whiskey.exe")).filter(|p| p.is_file())
 }
 
+/// VR (`vodka\vodka-vr.exe`, BVRMods/vodka-vr merged with our VODKA) and Khronos' OpenXR loader it needs beside it.
+/// The same replacement shaders (its own are in their `vr` subfolder) and the same cache as `vodka.exe`.
+pub fn vr_exe(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    Some(dir.join("vodka-vr.exe")).filter(|p| p.is_file() && dir.join("openxr_loader.dll").is_file())
+}
+
 /// TrueKeys (github.com/FiveNine/truekeys, GPL-3, built from source): `truekeys\` beside the `vodka` folder.
 pub fn truekeys_dir(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("truekeys")).filter(|d| d.join("truekeys.dll").is_file())
@@ -96,19 +103,23 @@ pub fn prepare_command(exe: &Path, cfg: &Config) -> Result<Command, String> {
 
 /// Whether this VODKA build's shaders were prepared already (a marker per build, in its cache).
 pub fn prepared_marker(exe: &Path, cfg: &Config) -> PathBuf {
-    let stamp = std::fs::metadata(exe)
+    let vr = if !cfg.coop && cfg.vr { vr_exe(exe) } else { None };
+    let stamp = std::fs::metadata(vr.as_deref().unwrap_or(exe))
         .map(|m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
         .unwrap_or_default();
-    let cache = if !cfg.coop && cfg.whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
+    let cache = if !cfg.coop && !cfg.vr && cfg.whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
     cache.join(format!("prepared-{stamp}"))
 }
 
 fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
     let game_dir = cfg.game_dir.as_ref().ok_or("no game folder")?;
     let dir = exe.parent().ok_or("vodka.exe has no folder")?;
-    let whiskey = !cfg.coop && cfg.whiskey;
+    let vr = !cfg.coop && cfg.vr;
+    let whiskey = !cfg.coop && !vr && cfg.whiskey;
     let run = if cfg.coop {
         coop_exe(exe).ok_or("the co-op build (vodka-coop\\vodka.exe) is not in this folder")?
+    } else if vr {
+        vr_exe(exe).ok_or("VR (vodka\\vodka-vr.exe and openxr_loader.dll) is not in this folder")?
     } else if whiskey {
         whiskey_exe(exe).ok_or("Whiskey (vodka\\whiskey.exe) is not in this folder")?
     } else {
@@ -134,6 +145,9 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
     // The Series X title draws at 4K whatever the monitor: the monitor's own size, where VODKA offers it.
     if let Some(size) = resolution(crate::hardware::screen()) {
         cmd.env("LARP_RESOLUTION", size);
+    }
+    if vr {
+        cmd.env("LARP_VR", "1");
     }
     if whiskey {
         cmd.env("LARP_SHADER_REPLACE", dir.join("whiskey-shader-replace"));
@@ -252,6 +266,29 @@ mod tests {
         let read = |f: &str| std::fs::read_to_string(overlay.join(f)).unwrap();
         assert_eq!((read(FFX_LOADER), read("amd_fidelityfx_loader_xbox_original.dll"), read("truekeys.ini")), ("tk".into(), "ffx".into(), "mine".into()));
         assert_eq!(std::fs::read_to_string(game.join(FFX_LOADER)).unwrap(), "ffx", "game folder untouched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vr_runs_its_own_build_with_vr_on_and_vodkas_cache() {
+        let root = std::env::temp_dir().join(format!("vsp-vr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("vodka")).unwrap();
+        let exe = root.join(r"vodka\vodka.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        std::fs::write(root.join(r"vodka\vodka-vr.exe"), b"vr").unwrap();
+        let flat = Config { game_dir: Some(PathBuf::from(r"D:\Game")), ..Config::default() };
+        let cfg = Config { vr: true, whiskey: true, ..flat.clone() };
+        assert!(play_command(&exe, &cfg).is_err(), "no OpenXR loader");
+        std::fs::write(root.join(r"vodka\openxr_loader.dll"), b"x").unwrap();
+        let cmd = play_command(&exe, &cfg).unwrap();
+        assert_eq!(cmd.get_program(), root.join(r"vodka\vodka-vr.exe"), "VR wins over Whiskey");
+        let env = |c: &Command, k: &str| c.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
+        assert_eq!(env(&cmd, "LARP_VR"), Some("1".into()));
+        assert_eq!(env(&cmd, "LARP_SHADER_REPLACE"), None);
+        assert_eq!(env(&cmd, "LARP_CACHE_DIR"), Some(config::vodka_cache_dir()));
+        assert_eq!(env(&play_command(&exe, &flat).unwrap(), "LARP_VR"), None, "never without the choice");
+        assert_ne!(prepared_marker(&exe, &cfg), prepared_marker(&exe, &flat), "prepared once for each");
         let _ = std::fs::remove_dir_all(&root);
     }
 

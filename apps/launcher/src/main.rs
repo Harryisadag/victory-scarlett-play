@@ -829,9 +829,21 @@ impl App {
                 {
                     self.cfg.save();
                 }
+                if self.vodka_exe.as_deref().and_then(vodka::vr_exe).is_some() {
+                    if ui
+                        .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.vr, "Play in VR (experimental, PC VR headset)"))
+                        .on_hover_text("BVRMods/vodka-vr, built on our VODKA: 3D, head tracking, motion controllers. Needs DLSS or FSR on in F10; frame generation is off in VR. Not in co-op.")
+                        .changed()
+                    {
+                        self.cfg.save();
+                    }
+                    if self.cfg.vr && !self.cfg.coop {
+                        ui.label(RichText::new("Start your headset first (Quest Link, SteamVR or Virtual Desktop). F11 recentres, Ctrl+F11 switches to a virtual screen, F10 > VR has the settings.").color(theme::TEXT_DIM));
+                    }
+                }
                 if self.vodka_exe.as_deref().and_then(vodka::whiskey_exe).is_some()
                     && ui
-                        .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.whiskey, "Whiskey engine (VODKA fork with sunlight and shadow fixes)"))
+                        .add_enabled(!busy && !self.cfg.coop && !self.cfg.vr, egui::Checkbox::new(&mut self.cfg.whiskey, "Whiskey engine (VODKA fork with sunlight and shadow fixes)"))
                         .on_hover_text("nerofrizzy/Whiskey v0.1.1: VODKA v0.7.0 plus fixes for black squares on sunlit railings, docks and trees. Same mods, saves and F10 menu. Prepares its own shaders on first start. Co-op always uses VODKA.")
                         .changed()
                 {

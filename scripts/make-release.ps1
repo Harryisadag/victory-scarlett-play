@@ -17,7 +17,8 @@
 #   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (only when given;
 #                       off by default); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
 param([switch] $Publish, [string] $Relay = $(if ($env:VSP_RELAY) { $env:VSP_RELAY } else { 'https://victory-scarlett-relay.htspam1.workers.dev' }), [string] $Notes = '',
-    [string] $RtTree = '', [string] $VodkaTree = '', [string] $WhiskeyTree = '')
+    [string] $RtTree = '', [string] $VodkaTree = '', [string] $WhiskeyTree = '',
+    [string] $VrTree = '', [string] $OpenXrTree = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -71,6 +72,28 @@ foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] -ErrorAction Silently
 Pop-Location
 if (-not $ok) { throw 'VODKA build failed' }
 
+# VR (BVRMods/vodka-vr merged with our VODKA, GPL-3), a clean checkout of a tag, and Khronos' OpenXR loader built from
+# source (Apache-2.0). Its shader-replace is ours plus a `vr` subfolder, so the one folder serves both programs.
+if (-not $VrTree) { $VrTree = Join-Path (Split-Path $root) 'ext\vodka-vr-076' }
+if (-not $OpenXrTree) { $OpenXrTree = Join-Path (Split-Path $root) 'ext\openxr-sdk' }
+$vrTarget = "$target-vodka-vr"
+$openXrLoader = Join-Path $OpenXrTree 'build\src\loader\Release\openxr_loader.dll'
+if (-not (Test-Path $openXrLoader)) { throw "no OpenXR loader: $openXrLoader (cmake --build build --config Release --target openxr_loader)" }
+Push-Location $VrTree
+$vrTag = cmd /c "git describe --exact-match --tags HEAD 2>nul"
+$vrCommit = git rev-parse HEAD
+$dirty = git status --porcelain
+if (-not $vrTag -or $dirty) { Pop-Location; throw "$VrTree must be a clean checkout of a tag" }
+$saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; RUSTFLAGS = $env:RUSTFLAGS; DXC = $env:DXC }
+$env:CARGO_TARGET_DIR = $vrTarget
+$env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+if (-not $env:DXC -and (Test-Path 'C:\dev\dxc\bin\x64\dxc.exe')) { $env:DXC = 'C:\dev\dxc\bin\x64\dxc.exe' }
+cargo build --release --locked -p larp --bin vodka
+$ok = $LASTEXITCODE -eq 0
+foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] -ErrorAction SilentlyContinue; if (-not $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
+Pop-Location
+if (-not $ok) { throw 'VR build failed' }
+
 # Whiskey (a VODKA fork, GPL-3; source only as a release zip, no git history), the same way, when its source is here.
 $whiskeyTarget = "$target-whiskey"
 $whiskey = $WhiskeyTree -and (Test-Path (Join-Path $WhiskeyTree 'apps\larp\Cargo.toml'))
@@ -107,6 +130,12 @@ Copy-Item (Join-Path $root 'mods\*.luau') (Join-Path $vodka 'scripts')
 Copy-Item (Join-Path $VodkaTree 'LICENSE') (Join-Path $vodka 'LICENSE-VODKA.txt')
 "VODKA by skuza (https://github.com/skuza-oss/vodka) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
+Copy-Item (Join-Path $vrTarget 'release\vodka.exe') (Join-Path $vodka 'vodka-vr.exe')
+Copy-Item -Recurse (Join-Path $vrTarget 'release\shader-replace\vr') (Join-Path $vodka 'shader-replace')
+Copy-Item $openXrLoader $vodka
+Copy-Item (Join-Path $OpenXrTree 'LICENSE') (Join-Path $vodka 'LICENSE-OpenXR.txt')
+"vodka-vr.exe: BVRMods/vodka-vr (https://github.com/BVRMods/vodka-vr) merged with the VODKA above, tag $vrTag (commit $vrCommit). GPL-3.0-or-later: the complete source is vodka-vr-source.zip on this release's page. openxr_loader.dll: Khronos' OpenXR loader (Apache-2.0), built from https://github.com/KhronosGroup/OpenXR-SDK at release-1.1.65." |
+    Add-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
 if ($whiskey) {
     Copy-Item (Join-Path $whiskeyTarget 'release\whiskey.exe') $vodka
     Copy-Item -Recurse (Join-Path $whiskeyTarget 'release\shader-replace') (Join-Path $vodka 'whiskey-shader-replace')
@@ -143,6 +172,9 @@ Copy-Item -Force (Join-Path $vodka 'vodka.exe') (Join-Path $stage 'vodka-coop\vo
 $vodkaSource = Join-Path $root 'dist\vodka-source.zip'
 git -C $VodkaTree archive --format=zip --prefix="vodka-$vodkaTag/" -o $vodkaSource HEAD
 if ($LASTEXITCODE -ne 0) { throw 'VODKA source archive failed' }
+$vrSource = Join-Path $root 'dist\vodka-vr-source.zip'
+git -C $VrTree archive --format=zip --prefix="vodka-vr-$vrTag/" -o $vrSource HEAD
+if ($LASTEXITCODE -ne 0) { throw 'VR source archive failed' }
 $zip = Join-Path $root "dist\victory-scarlett-play-$version.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 # Windows' tar (bsdtar) writes a standard zip with '/' separators (PowerShell 5.1's Compress-Archive writes '\').
@@ -158,6 +190,6 @@ Write-Host "sha256 $hash"
 
 if ($Publish) {
     if (-not $Notes) { $Notes = "victory-scarlett-play $version" }
-    gh release create "v$version" $zip "$zip.sha256" $vodkaSource --repo Harryisadag/victory-scarlett-play --title "v$version" --notes $Notes
+    gh release create "v$version" $zip "$zip.sha256" $vodkaSource $vrSource --repo Harryisadag/victory-scarlett-play --title "v$version" --notes $Notes
     if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
 }

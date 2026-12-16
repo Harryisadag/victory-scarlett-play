@@ -183,6 +183,8 @@ pub struct Config {
     pub coop: bool,
     /// VODKA only: play with `vodka\whiskey.exe` (nerofrizzy/Whiskey, GPL-3, a VODKA fork) instead of `vodka.exe`.
     pub whiskey: bool,
+    /// VODKA only: play in a PC VR headset with `vodka\vodka-vr.exe` (BVRMods/vodka-vr merged with our VODKA).
+    pub vr: bool,
     /// VODKA only: FiveNine/truekeys keyboard and mouse (VODKA's own mode off), loaded from `%home%\truekeys`.
     pub truekeys: bool,
     /// SixM online free-roam: `host:port` to join (empty: offline), the name shown to others, the server's password.
@@ -219,6 +221,7 @@ impl Default for Config {
             backup_saves: true,
             coop: false,
             whiskey: false,
+            vr: false,
             truekeys: false,
             sixm_server: String::new(),
             sixm_name: String::new(),
