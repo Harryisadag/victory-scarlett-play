@@ -5,7 +5,7 @@
 //!   the server. The first time, the host approves this PC once in the browser (playit's claim flow, its own API).
 //! - Tailscale: everyone is on the host's tailnet already; the address is the host's Tailscale IP.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -121,6 +121,22 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
     Ok(())
 }
 
+/// A friends' server: everyone may take weapons (deathmatch hands out pistols) and /fix or /flip their car,
+/// which SixM's own resources allow only admins by default. `open` false puts SixM's own line back.
+fn open_to_all(dir: &Path, open: bool) -> Result<(), String> {
+    for (res, admin, all) in [("weapons", r#"local access = "admins""#, r#"local access = "everyone""#), ("car-tools", r#"local ACCESS = "admin""#, r#"local ACCESS = "all""#)] {
+        let script = dir.join("resources").join(res).join("server.luau");
+        if let Ok(text) = std::fs::read_to_string(&script) {
+            let (from, to) = if open { (admin, all) } else { (all, admin) };
+            let new = text.replacen(from, to, 1);
+            if new != text {
+                std::fs::write(&script, new).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Starts the server, then the way in for friends; `state` fills in as it goes.
 pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     let exe = server_exe().ok_or(r"sixm\sixm-server.exe is not in this folder")?;
@@ -128,7 +144,8 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let settings = dir.join("server.toml");
     // Every start, as SixM's hosting guide says: a newer server also updates its default resources (the races).
-    // shortcut: weapons and car-tools are edited below, so init keeps their old copies; restore them first if they lag.
+    // It keeps files that were edited, so our edits are undone first and made again below.
+    open_to_all(&dir, false)?;
     {
         let out = Command::new(&exe).arg("init").current_dir(&dir).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output();
         if !out.as_ref().is_ok_and(|o| o.status.success()) || !settings.is_file() {
@@ -151,17 +168,7 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     if let Some(ours) = our_resources() {
         copy_dir(&ours, &dir.join("resources")).map_err(|e| format!("our resources: {e}"))?;
     }
-    // A friends' server: everyone may take weapons (deathmatch hands out pistols) and /fix or /flip their car,
-    // which SixM's own resources allow only admins by default.
-    for (res, admin, all) in [("weapons", r#"local access = "admins""#, r#"local access = "everyone""#), ("car-tools", r#"local ACCESS = "admin""#, r#"local ACCESS = "all""#)] {
-        let script = dir.join("resources").join(res).join("server.luau");
-        if let Ok(text) = std::fs::read_to_string(&script) {
-            let open = text.replacen(admin, all, 1);
-            if open != text {
-                std::fs::write(&script, open).map_err(|e| e.to_string())?;
-            }
-        }
-    }
+    open_to_all(&dir, true)?;
     let log = std::fs::File::create(dir.join("server.log")).map_err(|e| e.to_string())?;
     let server = Command::new(&exe)
         .current_dir(&dir)
@@ -348,6 +355,20 @@ mod tests {
         assert!(t["tunnel_description"].is_string());
         assert_eq!(t["origin"]["data"]["local_port"], 30120);
         assert_eq!(t["port_type"], "udp");
+    }
+
+    #[test]
+    fn opening_to_all_is_undone_exactly() {
+        let dir = std::env::temp_dir().join(format!("vsp-open-{}", std::process::id()));
+        let file = dir.join("resources").join("weapons").join("server.luau");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let stock = "-- who\nlocal access = \"admins\"\n";
+        std::fs::write(&file, stock).unwrap();
+        open_to_all(&dir, true).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\"everyone\""));
+        open_to_all(&dir, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), stock);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
