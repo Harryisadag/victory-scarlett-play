@@ -1067,7 +1067,7 @@ impl App {
         let mut changed = false;
         if self.cfg.engine == Engine::Vodka {
             theme::card(ui, "Picture", |ui| {
-                ui.label("VODKA keeps its picture settings in the game: press F10 for resolution, window mode, DLSS, frame generation, ultrawide and the rest. They are remembered between sessions. F9 shows its performance panel.");
+                ui.label("VODKA keeps its picture settings in the game: press F10 for DLSS, frame generation, HDR, window mode and the rest. They are remembered between sessions. The game draws at your monitor's size. F9 shows its performance panel.");
                 ui.add_space(4.0);
                 changed |= ui
                     .checkbox(&mut self.cfg.rt.series_s, "Series S profile (lower resolution inside: faster, softer)")
@@ -1150,7 +1150,7 @@ impl App {
         let mut changed = false;
         if self.cfg.engine == Engine::Vodka {
             theme::card(ui, "Controls", |ui| {
-                ui.label("VODKA has mouse & keyboard and controllers built in. Change keys in the game: F10 > Controls.");
+                ui.label("VODKA has mouse & keyboard and controllers built in. Change keys in the game: F10 > Key bindings.");
             });
             ui.add_space(8.0);
             theme::card(ui, "Mods & mod menu (VISE)", |ui| self.ui_vise(ui));
@@ -1306,7 +1306,7 @@ impl App {
     /// SixM: pick the server the game joins (or none, and browse with F8 in game), and host one.
     fn ui_sixm(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        ui.label("SixM (github.com/traidy2222/sixm, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with VODKA. In game, F8 opens the server browser and F9 the console.");
+        ui.label("SixM (now called FasterMP in the game; github.com/traidy2222/FasterMP, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with VODKA. In game, F8 opens the server browser and F9 the console.");
         if !sixm::installed() {
             ui.label(RichText::new("sixm\\sixm_host.dll and sixm\\sixm.dll are not in this folder.").color(theme::TEXT_DIM));
             return false;

@@ -274,7 +274,7 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
             // A new VODKA build translates its shaders again: once, here with a progress line, instead of in the game.
             let marker = crate::vodka::prepared_marker(&exe, &cfg);
             if !marker.exists() {
-                say(s, "Preparing shaders for this VODKA build", "Once per update: the shaders your sessions used. Several minutes.", -1.0);
+                say(s, "Preparing shaders for this VODKA build", "Expected, and only once for this VODKA version: about 40 minutes after a big VODKA update, less after a small one. The game starts by itself when it is done.", -1.0);
                 let prepare = crate::vodka::prepare_command(&exe, &cfg)?;
                 let mut child = game::spawn_logged(prepare, config::logs_dir().join("vodka-prepare.log"), Arc::new(Mutex::new(Watch::default())), None)
                     .map_err(|e| format!("could not prepare shaders: {e}"))?;

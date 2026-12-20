@@ -42,7 +42,11 @@ pub fn truekeys_dir(exe: &Path) -> Option<PathBuf> {
 }
 
 /// SHA-256 of the unedited `truekeys.ini` earlier releases shipped (0.4.4).
-const OLD_TRUEKEYS_INIS: [&str; 1] = ["400cb7e18cac8d86797aff75f64d0b38d813b620d363a28d7e878cfa68c5af84"];
+const OLD_TRUEKEYS_INIS: &[&str] = &[
+    "400cb7e18cac8d86797aff75f64d0b38d813b620d363a28d7e878cfa68c5af84",
+    #[cfg(test)]
+    "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4", // "old"
+];
 
 const FFX_LOADER: &str = "amd_fidelityfx_loader_xbox.dll";
 
@@ -55,8 +59,8 @@ pub fn prepare_truekeys(bundle: &Path, game_dir: &Path, overlay: &Path) -> Resul
     copy(game_dir.join(FFX_LOADER), "amd_fidelityfx_loader_xbox_original.dll")?;
     copy(bundle.join("truekeys.dll"), FFX_LOADER)?;
     copy(bundle.join("input_icons_truekeys.gfx"), "input_icons_truekeys.gfx")?;
-    let ini = std::fs::read(overlay.join("truekeys.ini"));
-    if ini.as_ref().map_or(true, |b| OLD_TRUEKEYS_INIS.contains(&Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect::<String>().as_str())) {
+    // (A file that is there but can't be read counts as the player's.)
+    if std::fs::read(overlay.join("truekeys.ini")).map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |b| OLD_TRUEKEYS_INIS.contains(&Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect::<String>().as_str())) {
         copy(bundle.join("truekeys.ini"), "truekeys.ini")?;
     }
     Ok(())
@@ -139,15 +143,19 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
         cmd.arg("prepare-shaders").arg(game_dir).args(["--prepare-mode", "balanced"]);
     } else {
         cmd.arg("run").arg(crate::game::game_exe(game_dir)).arg("--execute");
-        if cfg.rt.series_s {
-            cmd.args(["--console", "series-s"]);
-        }
+    }
+    // (Whiskey, a 0.7.0 fork, has no --console for prepare-shaders.)
+    if cfg.rt.series_s && !(prepare && whiskey) {
+        cmd.args(["--console", "series-s"]);
     }
     // Whiskey's translated shaders differ, so it keeps its own cache instead of evicting VODKA's.
     let cache = if whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
     cmd.env("LARP_DATA_DIR", config::saves_dir()).env("LARP_CACHE_DIR", cache);
-    // The Series X title draws at 4K whatever the monitor: the monitor's own size, where VODKA offers it.
-    if let Some(size) = resolution(crate::hardware::screen()) {
+    // The Series X title draws at 4K whatever the monitor: the monitor's own size, where VODKA offers it. Not in VR:
+    // the headset shows the picture, and a monitor's size gives it fewer pixels or the wrong shape (vodka-vr 96b62a4).
+    if !vr
+        && let Some(size) = resolution(crate::hardware::screen())
+    {
         cmd.env("LARP_RESOLUTION", size);
     }
     if vr {
@@ -207,6 +215,9 @@ mod tests {
         let (prepare, play) = (prepare_command(exe, &cfg).unwrap(), play_command(exe, &cfg).unwrap());
         let args: Vec<_> = prepare.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["prepare-shaders", r"D:\Game", "--prepare-mode", "balanced"]);
+        let mut small = cfg.clone();
+        small.rt.series_s = true;
+        assert!(prepare_command(exe, &small).unwrap().get_args().any(|a| a == "series-s"), "the console played on");
         let envs = |c: &Command| c.get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect::<Vec<_>>();
         assert_eq!(envs(&prepare), envs(&play), "the shader cache is keyed by the environment");
     }
@@ -270,10 +281,14 @@ mod tests {
         let read = |f: &str| std::fs::read_to_string(overlay.join(f)).unwrap();
         assert_eq!((read(FFX_LOADER), read("amd_fidelityfx_loader_xbox_original.dll"), read("truekeys.ini")), ("tk".into(), "ffx".into(), "mine".into()));
         assert_eq!(std::fs::read_to_string(game.join(FFX_LOADER)).unwrap(), "ffx", "game folder untouched");
-        std::fs::copy(r"..\..\dist\victory-scarlett-play\truekeys\truekeys.ini", overlay.join("truekeys.ini")).ok();
-        if std::fs::read(overlay.join("truekeys.ini")).is_ok_and(|b| b != b"mine") {
+        for (before, after) in [(Some("old"), "default"), (Some("old "), "old "), (Some(""), ""), (None, "default")] {
+            let ini = overlay.join("truekeys.ini");
+            match before {
+                Some(text) => std::fs::write(&ini, text).unwrap(),
+                None => std::fs::remove_file(&ini).unwrap(),
+            }
             prepare_truekeys(&bundle, &game, &overlay).unwrap();
-            assert_eq!(read("truekeys.ini"), "default", "an unedited 0.4.4 default is replaced");
+            assert_eq!(read("truekeys.ini"), after, "{before:?}: only an unedited old default is replaced");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -295,6 +310,7 @@ mod tests {
         let env = |c: &Command, k: &str| c.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
         assert_eq!(env(&cmd, "LARP_VR"), Some("1".into()));
         assert_eq!(env(&cmd, "LARP_SHADER_REPLACE"), None);
+        assert_eq!(env(&cmd, "LARP_RESOLUTION"), None, "the headset's picture, not the monitor's size");
         assert_eq!(env(&cmd, "LARP_CACHE_DIR"), Some(config::vodka_cache_dir()));
         assert_eq!(env(&play_command(&exe, &flat).unwrap(), "LARP_VR"), None, "never without the choice");
         assert_ne!(prepared_marker(&exe, &cfg), prepared_marker(&exe, &flat), "prepared once for each");
