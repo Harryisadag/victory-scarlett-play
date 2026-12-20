@@ -187,6 +187,8 @@ pub struct Config {
     pub vr: bool,
     /// VODKA only: FiveNine/truekeys keyboard and mouse (VODKA's own mode off), loaded from `%home%\truekeys`.
     pub truekeys: bool,
+    /// VODKA only: the Kerosene story-mode menu on ViceHook, from `story-mods\`. Never online, hosting, co-op, VR or Whiskey.
+    pub story_mods: bool,
     /// SixM online free-roam: `host:port` to join (empty: offline), the name shown to others, the server's password.
     pub sixm_server: String,
     pub sixm_name: String,
@@ -223,6 +225,7 @@ impl Default for Config {
             whiskey: false,
             vr: false,
             truekeys: false,
+            story_mods: false,
             sixm_server: String::new(),
             sixm_name: String::new(),
             sixm_password: String::new(),

@@ -820,7 +820,15 @@ impl App {
                     Some(d) if vise::installed(d).is_some() => "VISE off",
                     _ => "no mod menu",
                 };
-                let mods = if self.cfg.coop { "co-op: no VISE" } else { mods };
+                let story = self.vodka_exe.as_deref().and_then(vodka::story_mods_dir).is_some();
+                let story_ok = vodka::story_mods_allowed(&self.cfg) && self.hosting.is_none();
+                let mods = if self.cfg.coop {
+                    "co-op: no VISE"
+                } else if story && story_ok && self.cfg.story_mods {
+                    "story mode mod menu on (F4), VISE off"
+                } else {
+                    mods
+                };
                 if self.vodka_exe.as_deref().and_then(vodka::truekeys_dir).is_some()
                     && ui
                         .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.truekeys, "TrueKeys keyboard & mouse"))
@@ -828,6 +836,19 @@ impl App {
                         .changed()
                 {
                     self.cfg.save();
+                }
+                if story {
+                    if ui
+                        .add_enabled(!busy && story_ok, egui::Checkbox::new(&mut self.cfg.story_mods, "Story mode mod menu (Kerosene, offline only)"))
+                        .on_hover_text("ACDevkit/Kerosene on ViceHook: F4 (or RB + D-pad Left) opens it in the game - vehicles, weapons, teleports, god mode, weather. VISE is off for the session and comes back after. Never loaded online, while hosting, or in co-op, VR or Whiskey.")
+                        .on_disabled_hover_text("Offline only: clear the SixM server, stop hosting, and turn co-op, VR and Whiskey off")
+                        .changed()
+                    {
+                        self.cfg.save();
+                    }
+                    if self.cfg.story_mods && story_ok {
+                        ui.label(RichText::new("⚠ What you change with this menu can end up in your save for good: use a separate save slot.").color(theme::WARN));
+                    }
                 }
                 if self.vodka_exe.as_deref().and_then(vodka::vr_exe).is_some() {
                     if ui
@@ -1006,7 +1027,9 @@ impl App {
                     self.minimized_for_game = true;
                 }
                 let refresh = if self.cfg.engine == Engine::NvidiaRt { preload } else { !setup_done };
-                self.job = Some((JobKind::Play, jobs::play(exe, self.cfg.clone(), self.hw.clone(), refresh, self.cfg.report_screenshots && self.cfg.reports != Some(false))));
+                let mut cfg = self.cfg.clone();
+                cfg.story_mods &= self.hosting.is_none();
+                self.job = Some((JobKind::Play, jobs::play(exe, cfg, self.hw.clone(), refresh, self.cfg.report_screenshots && self.cfg.reports != Some(false))));
             }
             if self.cfg.engine == Engine::Scarlett
                 && ui.add_enabled(can, egui::Button::new(if setup_done { "Run setup again" } else { "Run first-run setup" }).min_size(egui::vec2(0.0, 56.0))).clicked()
