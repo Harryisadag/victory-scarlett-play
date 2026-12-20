@@ -316,6 +316,8 @@ pub fn play(exe: PathBuf, cfg: Config, hw: Hardware, refresh: bool, screenshots:
         let watch = Arc::new(Mutex::new(Watch::default()));
         let stamp = started_at.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut log = config::logs_dir().join(format!("game-{stamp}.log"));
+        // Until this job ends.
+        let _discord = crate::discord::start(&cfg, &exe);
         let mut child = game::spawn_logged(cmd, log.clone(), watch.clone(), None).map_err(|e| format!("could not start the game: {e}"))?;
         // The mod menu's overlay, beside the engine (it attaches to the game by itself), ended with the game.
         // (Ended however this job ends: an error return or a closed launcher left it running over the desktop.)

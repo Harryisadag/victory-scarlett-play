@@ -177,6 +177,8 @@ pub struct Config {
     /// The `victory.exe` build and game folder the first-run setup was done for.
     pub setup_done_for: Option<String>,
     pub check_updates: bool,
+    /// The player's Discord shows the mode being played and for how long (`crate::discord`). Off by default.
+    pub discord: bool,
     /// Every save is zipped into `save-backups` before each Play (the newest 10 kept).
     pub backup_saves: bool,
     /// VODKA only: 2-4 player local co-op (vyksav/4PlayersCoop, ported) from `vodka-coop\vodka.exe`; no VISE then.
@@ -220,6 +222,7 @@ impl Default for Config {
             install_id: new_id(),
             setup_done_for: None,
             check_updates: true,
+            discord: false,
             backup_saves: true,
             coop: false,
             whiskey: false,

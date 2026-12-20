@@ -5,6 +5,7 @@
 mod audio;
 mod checks;
 mod config;
+mod discord;
 mod game;
 mod hardware;
 mod jobs;
@@ -1507,6 +1508,17 @@ impl App {
         theme::card(ui, "Launcher", |ui| {
             changed |= ui.checkbox(&mut self.cfg.minimize_while_playing, "Minimise the launcher while the game runs").changed();
             changed |= ui.checkbox(&mut self.cfg.check_updates, "Check for updates at start").changed();
+            if discord::available() {
+                if ui.checkbox(&mut self.cfg.discord, "Show what I'm playing on Discord").changed() {
+                    changed = true;
+                    if sixm::installed()
+                        && let Err(e) = sixm::set_discord(self.cfg.discord, false)
+                    {
+                        self.note = Some((true, format!("SixM's Discord status could not be changed: {e}")));
+                    }
+                }
+                ui.label(RichText::new("Your Discord profile shows story mode, online or co-op and for how long - never the server or your name.").small().color(theme::TEXT_DIM));
+            }
             if report::available() {
                 let mut on = self.cfg.reports != Some(false);
                 if ui.checkbox(&mut on, "Send a report after each session (hardware, fps, crash logs)").changed() {
