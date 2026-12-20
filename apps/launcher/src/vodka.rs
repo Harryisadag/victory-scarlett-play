@@ -41,6 +41,17 @@ pub fn truekeys_dir(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("truekeys")).filter(|d| d.join("truekeys.dll").is_file())
 }
 
+/// The story-mode mod menu (ACDevkit/Kerosene on 0x000NULL/vicehook, both MIT, built from source): `story-mods\` beside
+/// the `vodka` folder, apart from the online one. VODKA loads ViceHook.dll from it, and that loads Kerosene.asi.
+pub fn story_mods_dir(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.parent()?.join("story-mods")).filter(|d| d.join("ViceHook.dll").is_file() && d.join("Kerosene.asi").is_file())
+}
+
+/// Offline on plain VODKA only: a server set (even `browse`) is an online session, and the menu is not made for VR or Whiskey.
+pub fn story_mods_allowed(cfg: &Config) -> bool {
+    !cfg.coop && !cfg.vr && !cfg.whiskey && cfg.sixm_server.trim().is_empty()
+}
+
 /// SHA-256 of the unedited `truekeys.ini` earlier releases shipped (0.4.4).
 const OLD_TRUEKEYS_INIS: &[&str] = &[
     "400cb7e18cac8d86797aff75f64d0b38d813b620d363a28d7e878cfa68c5af84",
@@ -178,12 +189,27 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
     } else {
         None
     };
+    let story = if cfg.story_mods && story_mods_allowed(cfg) {
+        Some(story_mods_dir(exe).ok_or("the story mode mod menu (story-mods\\ViceHook.dll and Kerosene.asi) is not in this folder")?)
+    } else {
+        None
+    };
+    // Put back before SixM's own park of VISE and parked after it, so each undoes only its own.
+    let vise_parked = dir.join("vise-parked-for-story-mods");
+    if !cfg.coop && story.is_none() {
+        crate::vise::park(dir, &vise_parked, false)?;
+    }
     if !cfg.coop
         && crate::sixm::installed()
         && let Some(mods) = crate::sixm::online(dir, !cfg.sixm_server.trim().is_empty())?
     {
         crate::sixm::write_settings(&cfg.sixm_server, &cfg.sixm_name)?;
         cmd.env("LARP_MODS_DIR", mods).env("SIXM_CLIENT_DLL", crate::sixm::client_dll());
+    }
+    if let Some(mods) = &story {
+        // Two script hooks at once clash.
+        crate::vise::park(dir, &vise_parked, true)?;
+        cmd.env("LARP_MODS_DIR", mods);
     }
     if cfg.coop {
         let coop_dir = run.parent().ok_or("no co-op folder")?;
@@ -263,6 +289,47 @@ mod tests {
         assert!(root.join(r"vodka-coop\D3D12\D3D12Core.dll").is_file());
         std::fs::remove_file(root.join(r"vodka-coop\vodka.exe")).unwrap();
         assert!(play_command(&exe, &cfg).is_err(), "co-op on but its build missing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn story_mods_load_offline_only_and_vise_comes_back() {
+        let root = std::env::temp_dir().join(format!("vsp-story-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in [r"vodka\vodka.exe", r"vodka\whiskey.exe", r"vodka\vodka-vr.exe", r"vodka\openxr_loader.dll", r"vodka\xinput1_4.dll", r"vodka\D3D12\D3D12Core.dll", r"vodka-coop\vodka.exe", r"story-mods\ViceHook.dll", r"story-mods\Kerosene.asi"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        let exe = root.join(r"vodka\vodka.exe");
+        let vise = || crate::vise::enabled(&root.join("vodka"));
+        let off = Config { game_dir: Some(PathBuf::from(r"D:\Game")), ..Config::default() };
+        assert!(!off.story_mods, "off by default");
+        let on = Config { story_mods: true, ..off.clone() };
+        let mods = |cfg: &Config| play_command(&exe, cfg).unwrap().get_envs().find(|(k, _)| *k == "LARP_MODS_DIR").and_then(|(_, v)| v).map(PathBuf::from);
+        let online = Config { sixm_server: "abc.ply.gg:41234".into(), ..on.clone() };
+        let others = [
+            off,
+            online.clone(),
+            Config { sixm_server: "browse".into(), ..on.clone() },
+            // What Start hosting sets.
+            Config { sixm_server: format!("127.0.0.1:{}", crate::host::PORT), ..on.clone() },
+            Config { vr: true, ..on.clone() },
+            Config { whiskey: true, ..on.clone() },
+        ];
+        for other in &others {
+            assert_eq!(mods(&on), Some(root.join("story-mods")));
+            assert!(!vise(), "VISE parked beside ViceHook");
+            assert_ne!(mods(other), Some(root.join("story-mods")), "{other:?}");
+            assert!(vise(), "VISE back on");
+        }
+        assert_eq!(mods(&Config { coop: true, ..on.clone() }), None);
+        crate::vise::set_enabled(&root.join("vodka"), false).unwrap();
+        mods(&on);
+        mods(&others[0]);
+        assert!(!vise(), "VISE the player turned off stays off");
+        std::fs::remove_file(root.join(r"story-mods\ViceHook.dll")).unwrap();
+        assert!(play_command(&exe, &on).is_err(), "on but missing");
+        assert!(play_command(&exe, &online).is_ok(), "online does not need it");
         let _ = std::fs::remove_dir_all(&root);
     }
 

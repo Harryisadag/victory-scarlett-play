@@ -38,12 +38,7 @@ fn parked_marker() -> PathBuf {
 pub fn online(vodka_dir: &Path, on: bool) -> Result<Option<PathBuf>, String> {
     let dir = online_dir();
     if !on {
-        if parked_marker().is_file() {
-            if !crate::vise::enabled(vodka_dir) {
-                crate::vise::set_enabled(vodka_dir, true).map_err(|e| format!("turning VISE back on: {e}"))?;
-            }
-            std::fs::remove_file(parked_marker()).map_err(|e| e.to_string())?;
-        }
+        crate::vise::park(vodka_dir, &parked_marker(), false)?;
         return Ok(None);
     }
     let from = bundle().ok_or("online play needs sixm\\sixm_host.dll and sixm\\sixm.dll beside the launcher")?;
@@ -54,10 +49,7 @@ pub fn online(vodka_dir: &Path, on: bool) -> Result<Option<PathBuf>, String> {
     }
     std::fs::copy(from.join(HOST), dir.join(HOST)).map_err(|e| format!("SixM host: {e}"))?;
     std::fs::copy(from.join(CLIENT), dir.join("sixm").join(CLIENT)).map_err(|e| format!("SixM: {e}"))?;
-    if crate::vise::enabled(vodka_dir) {
-        crate::vise::set_enabled(vodka_dir, false).map_err(|e| format!("turning VISE off for online play: {e}"))?;
-        std::fs::write(parked_marker(), "").map_err(|e| e.to_string())?;
-    }
+    crate::vise::park(vodka_dir, &parked_marker(), true)?;
     Ok(Some(dir))
 }
 

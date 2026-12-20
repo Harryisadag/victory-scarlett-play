@@ -145,6 +145,22 @@ pub fn set_enabled(dir: &Path, on: bool) -> Result<(), String> {
     std::fs::rename(dir.join(from), dir.join(to)).map_err(|e| e.to_string())
 }
 
+/// Turns VISE off for a session it must stay out of, noting it in `marker`; `park` false undoes only a park of ours.
+pub fn park(dir: &Path, marker: &Path, park: bool) -> Result<(), String> {
+    if park {
+        if enabled(dir) {
+            set_enabled(dir, false).map_err(|e| format!("turning VISE off for this session: {e}"))?;
+            std::fs::write(marker, "").map_err(|e| e.to_string())?;
+        }
+    } else if marker.is_file() {
+        if !enabled(dir) {
+            set_enabled(dir, true).map_err(|e| format!("turning VISE back on: {e}"))?;
+        }
+        std::fs::remove_file(marker).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// `plugins\` (on) and `plugins\.disabled\` (off): every `.asi`, by name.
 pub fn plugins(dir: &Path) -> Vec<(String, bool)> {
     let mut out = Vec::new();
