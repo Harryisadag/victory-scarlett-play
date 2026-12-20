@@ -3,6 +3,7 @@
 //! that from `LARP_MODS_DIR`), and it starts `sixm\sixm.dll` beside it. In game, F8 opens SixM's server browser and
 //! F9 its console. ViceHook and VISE stay out of online sessions: ViceHook hooks the keyboard and pad SixM reads.
 
+use crate::config::{Config, Engine};
 use std::path::{Path, PathBuf};
 
 const HOST: &str = "sixm_host.dll";
@@ -27,6 +28,28 @@ pub fn online_dir() -> PathBuf {
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("larp").join("mods-data").join("sixm")
+}
+
+/// Whether SixM will be in this session: online from here, or put in VODKA's own mods folder by hand.
+pub fn loads(cfg: &Config, exe: &Path) -> bool {
+    cfg.engine == Engine::Vodka
+        && !cfg.coop
+        && (installed() && !cfg.sixm_server.trim().is_empty() || exe.parent().is_some_and(|d| d.join("mods").join(HOST).is_file()))
+}
+
+/// SixM's own Discord status (its `discord.txt`, read when it starts; on when there is none). `keep`: a choice already
+/// there stays.
+pub fn set_discord(on: bool, keep: bool) -> std::io::Result<()> {
+    set_discord_in(&data_dir(), on, keep)
+}
+
+fn set_discord_in(dir: &Path, on: bool, keep: bool) -> std::io::Result<()> {
+    let file = dir.join("discord.txt");
+    if keep && file.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(file, if on { "on" } else { "off" })
 }
 
 /// Marks VISE as parked by [`online`], so only a park of ours is undone.
@@ -105,6 +128,19 @@ mod tests {
         assert!(dir.join("no-update.txt").is_file() && !dir.join("no-autojoin.txt").exists());
         write_settings_in(&dir, "browse", "").unwrap();
         assert!(dir.join("no-autojoin.txt").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn discord_is_off_until_chosen_and_a_choice_in_game_stays() {
+        let dir = std::env::temp_dir().join(format!("vsp-sixm-discord-{}", std::process::id()));
+        let read = || std::fs::read_to_string(dir.join("discord.txt")).unwrap();
+        set_discord_in(&dir, false, true).unwrap();
+        assert_eq!(read(), "off");
+        set_discord_in(&dir, true, true).unwrap();
+        assert_eq!(read(), "off", "kept");
+        set_discord_in(&dir, true, false).unwrap();
+        assert_eq!(read(), "on", "the launcher's setting was changed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
