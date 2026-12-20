@@ -41,18 +41,22 @@ pub fn truekeys_dir(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("truekeys")).filter(|d| d.join("truekeys.dll").is_file())
 }
 
+/// SHA-256 of the unedited `truekeys.ini` earlier releases shipped (0.4.4).
+const OLD_TRUEKEYS_INIS: [&str; 1] = ["400cb7e18cac8d86797aff75f64d0b38d813b620d363a28d7e878cfa68c5af84"];
+
 const FFX_LOADER: &str = "amd_fidelityfx_loader_xbox.dll";
 
 /// TrueKeys' installer swaps the game's FidelityFX loader for itself; here that happens in `overlay` instead, which
 /// our VODKA loads title DLLs from first (`LARP_TITLE_OVERLAY`), so the game folder is only read. The player's
-/// `truekeys.ini` there is kept.
+/// `truekeys.ini` there is kept, unless it is an older release's default the player never edited.
 pub fn prepare_truekeys(bundle: &Path, game_dir: &Path, overlay: &Path) -> Result<(), String> {
     let copy = |from: PathBuf, to: &str| std::fs::copy(&from, overlay.join(to)).map(drop).map_err(|e| format!("TrueKeys: {}: {e}", from.display()));
     std::fs::create_dir_all(overlay).map_err(|e| e.to_string())?;
     copy(game_dir.join(FFX_LOADER), "amd_fidelityfx_loader_xbox_original.dll")?;
     copy(bundle.join("truekeys.dll"), FFX_LOADER)?;
     copy(bundle.join("input_icons_truekeys.gfx"), "input_icons_truekeys.gfx")?;
-    if !overlay.join("truekeys.ini").is_file() {
+    let ini = std::fs::read(overlay.join("truekeys.ini"));
+    if ini.as_ref().map_or(true, |b| OLD_TRUEKEYS_INIS.contains(&Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect::<String>().as_str())) {
         copy(bundle.join("truekeys.ini"), "truekeys.ini")?;
     }
     Ok(())
@@ -266,6 +270,11 @@ mod tests {
         let read = |f: &str| std::fs::read_to_string(overlay.join(f)).unwrap();
         assert_eq!((read(FFX_LOADER), read("amd_fidelityfx_loader_xbox_original.dll"), read("truekeys.ini")), ("tk".into(), "ffx".into(), "mine".into()));
         assert_eq!(std::fs::read_to_string(game.join(FFX_LOADER)).unwrap(), "ffx", "game folder untouched");
+        std::fs::copy(r"..\..\dist\victory-scarlett-play\truekeys\truekeys.ini", overlay.join("truekeys.ini")).ok();
+        if std::fs::read(overlay.join("truekeys.ini")).is_ok_and(|b| b != b"mine") {
+            prepare_truekeys(&bundle, &game, &overlay).unwrap();
+            assert_eq!(read("truekeys.ini"), "default", "an unedited 0.4.4 default is replaced");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
