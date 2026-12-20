@@ -43,6 +43,9 @@ foreach ($e in @{ 'vodka-coop' = 'runtime'; 'sixm' = 'sixm.dll'; 'truekeys' = 't
     if (-not (Test-Path (Join-Path $extras[$e.Key] $e.Value))) { throw "no $($e.Value) in $($extras[$e.Key])" }
 }
 
+# Panic messages name source files by full path: without this, the Windows user name is in every program shipped.
+$remap = "--remap-path-prefix=$env:USERPROFILE=home"
+if ("$env:RUSTFLAGS" -notlike "*$remap*") { $env:RUSTFLAGS = "$env:RUSTFLAGS $remap".Trim() }
 if ($Relay) { $env:VSP_RELAY = $Relay } else { Remove-Item Env:VSP_RELAY -ErrorAction SilentlyContinue }
 cargo xtask policy
 if ($LASTEXITCODE -ne 0) { throw 'asset policy failed' }
@@ -80,7 +83,7 @@ $dirty = git status --porcelain
 if (-not $vodkaTag -or $dirty) { Pop-Location; throw "$VodkaTree must be a clean checkout of a VODKA release tag" }
 $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; RUSTFLAGS = $env:RUSTFLAGS; DXC = $env:DXC }
 $env:CARGO_TARGET_DIR = $vodkaTarget
-$env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+$env:RUSTFLAGS = "-C target-cpu=x86-64-v3 $remap"
 if (-not $env:DXC -and (Test-Path 'C:\dev\dxc\bin\x64\dxc.exe')) { $env:DXC = 'C:\dev\dxc\bin\x64\dxc.exe' }
 cargo build --release --locked -p larp --bin vodka
 $ok = $LASTEXITCODE -eq 0
@@ -102,7 +105,7 @@ $dirty = git status --porcelain
 if (-not $vrTag -or $dirty) { Pop-Location; throw "$VrTree must be a clean checkout of a tag" }
 $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; RUSTFLAGS = $env:RUSTFLAGS; DXC = $env:DXC }
 $env:CARGO_TARGET_DIR = $vrTarget
-$env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+$env:RUSTFLAGS = "-C target-cpu=x86-64-v3 $remap"
 if (-not $env:DXC -and (Test-Path 'C:\dev\dxc\bin\x64\dxc.exe')) { $env:DXC = 'C:\dev\dxc\bin\x64\dxc.exe' }
 cargo build --release --locked -p larp --bin vodka
 $ok = $LASTEXITCODE -eq 0
@@ -118,7 +121,7 @@ if ($whiskey) {
     Push-Location $WhiskeyTree
     $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; RUSTFLAGS = $env:RUSTFLAGS; DXC = $env:DXC }
     $env:CARGO_TARGET_DIR = $whiskeyTarget
-    $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+    $env:RUSTFLAGS = "-C target-cpu=x86-64-v3 $remap"
     if (-not $env:DXC -and (Test-Path 'C:\dev\dxc\bin\x64\dxc.exe')) { $env:DXC = 'C:\dev\dxc\bin\x64\dxc.exe' }
     cargo build --release --locked -p larp --bin whiskey
     $ok = $LASTEXITCODE -eq 0
@@ -191,6 +194,10 @@ $shvi = @(Get-Content -Encoding UTF8 $coopSource | Where-Object { $_ -like 'Scri
 if (-not $shvi) { throw 'vodka-coop\SOURCE.txt does not name the ScriptHook VI source' }
 @("vodka.exe: the same file as vodka\vodka.exe, tag $vodkaTag (commit $vodkaCommit). GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page.") + $shvi |
     Set-Content -Encoding utf8 $coopSource
+# Nothing built here may carry the Windows user's folder (see $remap; prebuilt SixM, TrueKeys and co-op files too).
+$latin1 = [Text.Encoding]::GetEncoding(28591)
+$named = Get-ChildItem -Recurse -File $stage -Include *.exe, *.dll, *.asi | Where-Object { $latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+if ($named) { throw "these hold the path of your user folder; rebuild them with $remap`: $($named.FullName -join ', ')" }
 $vodkaSource = Join-Path $root 'dist\vodka-source.zip'
 git -C $VodkaTree archive --format=zip --prefix="vodka-$vodkaTag/" -o $vodkaSource HEAD
 if ($LASTEXITCODE -ne 0) { throw 'VODKA source archive failed' }
