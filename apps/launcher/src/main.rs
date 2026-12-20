@@ -842,7 +842,7 @@ impl App {
                     if ui
                         .add_enabled(!busy && story_ok, egui::Checkbox::new(&mut self.cfg.story_mods, "Story mode mod menu (Kerosene, offline only)"))
                         .on_hover_text("ACDevkit/Kerosene on ViceHook: F4 (or RB + D-pad Left) opens it in the game - vehicles, weapons, teleports, god mode, weather. VISE is off for the session and comes back after. Never loaded online, while hosting, or in co-op, VR or Whiskey.")
-                        .on_disabled_hover_text("Offline only: clear the SixM server, stop hosting, and turn co-op, VR and Whiskey off")
+                        .on_disabled_hover_text("Offline only: clear the FasterMP server, stop hosting, and turn co-op, VR and Whiskey off")
                         .changed()
                     {
                         self.cfg.save();
@@ -1179,7 +1179,7 @@ impl App {
             ui.add_space(8.0);
             theme::card(ui, "Mods & mod menu (VISE)", |ui| self.ui_vise(ui));
             ui.add_space(8.0);
-            theme::card(ui, "Online free-roam (SixM)", |ui| changed |= self.ui_sixm(ui));
+            theme::card(ui, "Online free-roam (FasterMP, formerly SixM)", |ui| changed |= self.ui_sixm(ui));
             ui.add_space(8.0);
             theme::card(ui, "More mods (PortWatch catalogue)", |ui| self.ui_catalog(ui));
             return changed;
@@ -1310,6 +1310,20 @@ impl App {
                     err = Some(e);
                 }
             }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Scripts (.luau):").strong());
+            for (name, mut on) in vise::scripts(&dir) {
+                let hint = match name.to_ascii_lowercase().as_str() {
+                    "nofilter.luau" => " - NoFilter: no vignette or colour tint (U compares)",
+                    "siren-yield.luau" => " - Make Way: traffic moves aside for your siren (Ctrl + J)",
+                    _ => "",
+                };
+                if ui.checkbox(&mut on, format!("{name}{hint}")).changed()
+                    && let Err(e) = vise::set_script(&dir, &name, on)
+                {
+                    err = Some(e);
+                }
+            }
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -1330,7 +1344,7 @@ impl App {
     /// SixM: pick the server the game joins (or none, and browse with F8 in game), and host one.
     fn ui_sixm(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        ui.label("SixM (now called FasterMP in the game; github.com/traidy2222/FasterMP, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with VODKA. In game, F8 opens the server browser and F9 the console.");
+        ui.label("FasterMP (formerly SixM; github.com/traidy2222/FasterMP, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with VODKA. In game, F8 opens the server browser and F9 the console.");
         if !sixm::installed() {
             ui.label(RichText::new("sixm\\sixm_host.dll and sixm\\sixm.dll are not in this folder.").color(theme::TEXT_DIM));
             return false;
@@ -1489,7 +1503,7 @@ impl App {
                 }
             });
         }
-        if ui.add_enabled(!self.busy(), egui::Button::new("Start hosting")).on_hover_text("Runs a private SixM server on this PC while the launcher is open.").clicked() {
+        if ui.add_enabled(!self.busy(), egui::Button::new("Start hosting")).on_hover_text("Runs a private FasterMP server on this PC while the launcher is open.").clicked() {
             match host::start(self.cfg.host_via, &self.cfg.sixm_name) {
                 Ok(h) => {
                     self.hosting = Some(h);
@@ -1514,7 +1528,7 @@ impl App {
                     if sixm::installed()
                         && let Err(e) = sixm::set_discord(self.cfg.discord, false)
                     {
-                        self.note = Some((true, format!("SixM's Discord status could not be changed: {e}")));
+                        self.note = Some((true, format!("FasterMP's Discord status could not be changed: {e}")));
                     }
                 }
                 ui.label(RichText::new("Your Discord profile shows story mode, online or co-op and for how long - never the server or your name.").small().color(theme::TEXT_DIM));

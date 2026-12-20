@@ -70,8 +70,8 @@ pub fn online(vodka_dir: &Path, on: bool) -> Result<Option<PathBuf>, String> {
     for old in ["ViceHook.dll", "SixM.asi"] {
         let _ = std::fs::remove_file(dir.join(old));
     }
-    std::fs::copy(from.join(HOST), dir.join(HOST)).map_err(|e| format!("SixM host: {e}"))?;
-    std::fs::copy(from.join(CLIENT), dir.join("sixm").join(CLIENT)).map_err(|e| format!("SixM: {e}"))?;
+    std::fs::copy(from.join(HOST), dir.join(HOST)).map_err(|e| format!("FasterMP host: {e}"))?;
+    std::fs::copy(from.join(CLIENT), dir.join("sixm").join(CLIENT)).map_err(|e| format!("FasterMP: {e}"))?;
     crate::vise::park(vodka_dir, &parked_marker(), true)?;
     Ok(Some(dir))
 }

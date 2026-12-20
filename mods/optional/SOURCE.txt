@@ -1,0 +1,3 @@
+Other people's VISE scripts, unmodified; they ship switched off (scripts\.disabled).
+nofilter.luau: https://github.com/keiranross/nofilter at a7ced023550c1c0243bbf6e0ba3f56bf88daf377, GPL-3.0 (LICENSE-nofilter.txt)
+siren-yield.luau: Make Way, https://github.com/nilszh/make-way at e8dff168ad911aface1ec9c72e2892616513a2ec, MIT (LICENSE-make-way.txt)

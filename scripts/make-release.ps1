@@ -143,6 +143,8 @@ Copy-Item -Recurse (Join-Path $vodkaTarget 'release\shader-replace') $vodka
 Copy-Item (Join-Path $VodkaTree 'scripts\get-runtimes.ps1') (Join-Path $vodka 'scripts')
 # Our own VISE scripts (loaded from vodka\scripts once VISE is installed).
 Copy-Item (Join-Path $root 'mods\*.luau') (Join-Path $vodka 'scripts')
+# Other people's VISE scripts, with their licences: off until the player switches one on in the launcher.
+Copy-Item -Recurse (Join-Path $root 'mods\optional') (Join-Path $vodka 'scripts\.disabled')
 Copy-Item (Join-Path $VodkaTree 'LICENSE') (Join-Path $vodka 'LICENSE-VODKA.txt')
 "VODKA by skuza (https://github.com/skuza-oss/vodka) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
@@ -184,6 +186,11 @@ No game files are included. Source code (GPL-3.0-or-later): https://github.com/H
 
 # One VODKA build for solo and co-op (the co-op code runs only with VICTORY_SCRIPTHOOK=1).
 Copy-Item -Force (Join-Path $vodka 'vodka.exe') (Join-Path $stage 'vodka-coop\vodka.exe')
+$coopSource = Join-Path $stage 'vodka-coop\SOURCE.txt'
+$shvi = @(Get-Content -Encoding UTF8 $coopSource | Where-Object { $_ -like 'ScriptHook VI core*' })
+if (-not $shvi) { throw 'vodka-coop\SOURCE.txt does not name the ScriptHook VI source' }
+@("vodka.exe: the same file as vodka\vodka.exe, tag $vodkaTag (commit $vodkaCommit). GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page.") + $shvi |
+    Set-Content -Encoding utf8 $coopSource
 $vodkaSource = Join-Path $root 'dist\vodka-source.zip'
 git -C $VodkaTree archive --format=zip --prefix="vodka-$vodkaTag/" -o $vodkaSource HEAD
 if ($LASTEXITCODE -ne 0) { throw 'VODKA source archive failed' }

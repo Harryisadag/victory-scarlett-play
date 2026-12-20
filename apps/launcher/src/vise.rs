@@ -163,11 +163,21 @@ pub fn park(dir: &Path, marker: &Path, park: bool) -> Result<(), String> {
 
 /// `plugins\` (on) and `plugins\.disabled\` (off): every `.asi`, by name.
 pub fn plugins(dir: &Path) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    for (folder, on) in [(dir.join("plugins"), true), (dir.join("plugins").join(".disabled"), false)] {
+    listed(&dir.join("plugins"), ".asi")
+}
+
+/// `scripts\` (on) and `scripts\.disabled\` (off): every `.luau`, by name.
+pub fn scripts(dir: &Path) -> Vec<(String, bool)> {
+    listed(&dir.join("scripts"), ".luau")
+}
+
+// shortcut: a script in both folders (on, then shipped again by an update) counts as on and keeps the player's copy; replace unedited copies once a shipped script needs an update.
+fn listed(at: &Path, ext: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for (folder, on) in [(at.to_path_buf(), true), (at.join(".disabled"), false)] {
         for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_file() && name.to_ascii_lowercase().ends_with(".asi") {
+            if e.path().is_file() && name.to_ascii_lowercase().ends_with(ext) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
                 out.push((name, on));
             }
         }
@@ -177,10 +187,18 @@ pub fn plugins(dir: &Path) -> Vec<(String, bool)> {
 }
 
 pub fn set_plugin(dir: &Path, name: &str, on: bool) -> Result<(), String> {
+    switch(&dir.join("plugins"), name, on)
+}
+
+pub fn set_script(dir: &Path, name: &str, on: bool) -> Result<(), String> {
+    switch(&dir.join("scripts"), name, on)
+}
+
+fn switch(at: &Path, name: &str, on: bool) -> Result<(), String> {
     if name.contains(['/', '\\']) || name.contains("..") {
-        return Err("not a plugin name".into());
+        return Err("not a plugin or script name".into());
     }
-    let (live, parked) = (dir.join("plugins").join(name), dir.join("plugins").join(".disabled").join(name));
+    let (live, parked) = (at.join(name), at.join(".disabled").join(name));
     let (from, to): (PathBuf, PathBuf) = if on { (parked, live) } else { (live, parked) };
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -264,6 +282,23 @@ mod tests {
         assert!(install_zip(&dir, &extra).unwrap_err().contains("not in its SHA256SUMS"));
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
         assert!(set_plugin(&dir, "..\\x.asi", true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shipped_script_is_off_until_switched_on_and_an_update_keeps_the_players_copy() {
+        let dir = tmp("scripts");
+        let parked = dir.join("scripts").join(".disabled");
+        std::fs::create_dir_all(&parked).unwrap();
+        std::fs::write(parked.join("nofilter.luau"), "shipped").unwrap();
+        assert_eq!(scripts(&dir), vec![("nofilter.luau".into(), false)]);
+        set_script(&dir, "nofilter.luau", true).unwrap();
+        std::fs::write(dir.join("scripts").join("nofilter.luau"), "edited").unwrap();
+        std::fs::write(parked.join("nofilter.luau"), "newer").unwrap();
+        assert_eq!(scripts(&dir), vec![("nofilter.luau".into(), true)]);
+        set_script(&dir, "nofilter.luau", false).unwrap();
+        assert_eq!(scripts(&dir), vec![("nofilter.luau".into(), false)]);
+        assert_eq!(std::fs::read_to_string(parked.join("nofilter.luau")).unwrap(), "edited");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

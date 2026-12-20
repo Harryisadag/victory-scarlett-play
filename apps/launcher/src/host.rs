@@ -87,7 +87,7 @@ pub fn tailscale_ip() -> Result<String, String> {
 /// `server.toml` as `sixm-server init` writes it, made private (anyone with the address, not listed, no UPnP: friends
 /// come in through playit or Tailscale) and named.
 fn private_toml(toml: &str, name: &str) -> String {
-    let name = if name.trim().is_empty() { "SixM server".to_owned() } else { name.trim().replace(['"', '\\'], "") };
+    let name = if name.trim().is_empty() { "FasterMP server".to_owned() } else { name.trim().replace(['"', '\\'], "") };
     toml.lines()
         .map(|l| match l.split('=').next().map(str::trim) {
             Some("who") => r#"who = "private""#.to_owned(),
@@ -149,7 +149,7 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
     {
         let out = Command::new(&exe).arg("init").current_dir(&dir).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output();
         if !out.as_ref().is_ok_and(|o| o.status.success()) || !settings.is_file() {
-            return Err(format!("SixM server init failed: {}", out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_else(|e| e.to_string())));
+            return Err(format!("FasterMP server init failed: {}", out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_else(|e| e.to_string())));
         }
     }
     // The host runs its own server's admin commands (/time, /weather, /race new): its key in admins.txt.
@@ -177,7 +177,7 @@ pub fn start(via: Via, name: &str) -> Result<Hosting, String> {
         .stderr(log)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("SixM server: {e}"))?;
+        .map_err(|e| format!("FasterMP server: {e}"))?;
     let hosting = Hosting { children: Arc::new(Mutex::new(vec![server])), state: Default::default() };
     match via {
         Via::Tailscale => {
