@@ -137,7 +137,7 @@ struct App {
     reporting: Option<Arc<Mutex<Option<Result<(), String>>>>>,
     /// The NVIDIA-RT layer's victory.exe, when it is there.
     rt_exe: Option<std::path::PathBuf>,
-    /// VODKA's `vodka.exe` (`vodka\` beside the launcher).
+    /// The game layer, Tequila's `tequila.exe` (or an older VODKA install's `vodka.exe`), in `vodka\` beside the launcher.
     vodka_exe: Option<std::path::PathBuf>,
     /// SixM's public server list, fetched on a thread when asked for.
     /// A SixM server hosted from this PC (stopped when dropped).
@@ -779,7 +779,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Layer:");
                     let r = ui
-                        .add_enabled(self.vodka_exe.is_some(), egui::RadioButton::new(self.cfg.engine == Engine::Vodka, "VODKA (recommended)"))
+                        .add_enabled(self.vodka_exe.is_some(), egui::RadioButton::new(self.cfg.engine == Engine::Vodka, "Tequila (recommended)"))
                         .on_hover_text("skuza-oss/vodka: about twice NVIDIA-RT's frame rate on an RTX 5070 Ti. F10 in the game is its settings menu (picture, DLSS, frame generation, controls), F9 its performance panel. Mods and the mod menu: VISE, on the Controls & mods page. Its first start builds every shader behind the loading screens (about 40 minutes, once).")
                         .on_disabled_hover_text("vodka\\vodka.exe is not in this folder");
                     if r.clicked() && self.cfg.engine != Engine::Vodka {
@@ -833,7 +833,7 @@ impl App {
                 if self.vodka_exe.as_deref().and_then(vodka::truekeys_dir).is_some()
                     && ui
                         .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.truekeys, "TrueKeys keyboard & mouse"))
-                        .on_hover_text("FiveNine/truekeys: keys send the game's own actions, with keycap prompts. Replaces VODKA's keyboard mode for the session; your game folder is not changed. Keys: %LOCALAPPDATA%\\victory-scarlett-play\\truekeys\\truekeys.ini. Not in co-op.")
+                        .on_hover_text("FiveNine/truekeys: keys send the game's own actions, with keycap prompts. Replaces Tequila's keyboard mode for the session; your game folder is not changed. Keys: %LOCALAPPDATA%\\victory-scarlett-play\\truekeys\\truekeys.ini. Not in co-op.")
                         .changed()
                 {
                     self.cfg.save();
@@ -854,7 +854,7 @@ impl App {
                 if self.vodka_exe.as_deref().and_then(vodka::vr_exe).is_some() {
                     if ui
                         .add_enabled(!busy && !self.cfg.coop, egui::Checkbox::new(&mut self.cfg.vr, "Play in VR (experimental, PC VR headset)"))
-                        .on_hover_text("BVRMods/vodka-vr, built on our VODKA: 3D, head tracking, motion controllers. Needs DLSS or FSR on in F10; frame generation is off in VR. Not in co-op.")
+                        .on_hover_text("BVRMods/vodka-vr, built on VODKA 0.8.1 (VR is not on Tequila yet): 3D, head tracking, motion controllers. Prepares its own shaders on first start. Needs DLSS or FSR on in F10; frame generation is off in VR. Not in co-op.")
                         .changed()
                     {
                         self.cfg.save();
@@ -866,7 +866,7 @@ impl App {
                 if self.vodka_exe.as_deref().and_then(vodka::whiskey_exe).is_some()
                     && ui
                         .add_enabled(!busy && !self.cfg.coop && !self.cfg.vr, egui::Checkbox::new(&mut self.cfg.whiskey, "Whiskey engine (VODKA fork with sunlight and shadow fixes)"))
-                        .on_hover_text("nerofrizzy/Whiskey v0.1.1: VODKA v0.7.0 plus fixes for black squares on sunlit railings, docks and trees. Same mods, saves and F10 menu. Prepares its own shaders on first start. Co-op always uses VODKA.")
+                        .on_hover_text("nerofrizzy/Whiskey v0.1.1: VODKA v0.7.0 plus fixes for black squares on sunlit railings, docks and trees. Same mods, saves and F10 menu. Prepares its own shaders on first start. Co-op always uses Tequila.")
                         .changed()
                 {
                     self.cfg.save();
@@ -875,7 +875,7 @@ impl App {
                 if self.vodka_exe.as_deref().and_then(vodka::coop_exe).is_some()
                     && ui
                         .add_enabled(!busy, egui::Checkbox::new(&mut self.cfg.coop, "Co-op: 2-4 players on this PC (4PlayersCoop)"))
-                        .on_hover_text("vyksav/4PlayersCoop, ported to VODKA. One screen, a controller each (player 1 may use keyboard and mouse). P2 joins with F8 or RB + D-pad Left, then P2 > Create P2. Same saves as solo; VISE stays off.")
+                        .on_hover_text("vyksav/4PlayersCoop, ported to Tequila. One screen, a controller each (player 1 may use keyboard and mouse). P2 joins with F8 or RB + D-pad Left, then P2 > Create P2. Same saves as solo; VISE stays off.")
                         .changed()
                 {
                     self.cfg.save();
@@ -941,7 +941,7 @@ impl App {
                 self.job = Some((JobKind::Fsr, jobs::get_fsr()));
             }
         }
-        // VODKA's runtimes, from their makers through its own checked downloader: D3D12 (needed to start at all),
+        // The game layer's runtimes, from their makers through its own checked downloader: D3D12 (needed to start at all),
         // and on NVIDIA cards DLSS with Streamline.
         let nvidia = self.hw.vendor == hardware::Vendor::Nvidia;
         if self.cfg.engine == Engine::Vodka
@@ -949,12 +949,12 @@ impl App {
             && (!vodka::has_d3d12(&exe) || nvidia && !vodka::has_dlss(&exe))
         {
             let missing = if vodka::has_d3d12(&exe) { "NVIDIA's DLSS files" } else { "Microsoft's Direct3D 12 runtime (needed to start)" };
-            let text = format!("{missing} for VODKA {} not on this PC yet.", if nvidia { "are" } else { "is" });
+            let text = format!("{missing} for Tequila {} not on this PC yet.", if nvidia { "are" } else { "is" });
             ui.colored_label(if vodka::has_d3d12(&exe) { theme::WARN } else { theme::BAD }, format!("⚠ {text}"));
             warnings.push((!vodka::has_d3d12(&exe), text));
             if ui
                 .add_enabled(!busy, egui::Button::new("Download them (Microsoft's NuGet, NVIDIA's GitHub; about 120 MB, once)"))
-                .on_hover_text("VODKA's own scripts\\get-runtimes.ps1: each file checked against its pinned SHA-256, into the vodka folder. Not part of this project.")
+                .on_hover_text("Tequila's own scripts\\get-runtimes.ps1: each file checked against its pinned SHA-256, into the vodka folder. Not part of this project.")
                 .clicked()
             {
                 self.note = None;
@@ -1091,7 +1091,7 @@ impl App {
         let mut changed = false;
         if self.cfg.engine == Engine::Vodka {
             theme::card(ui, "Picture", |ui| {
-                ui.label("VODKA keeps its picture settings in the game: press F10 for DLSS, frame generation, HDR, window mode and the rest. They are remembered between sessions. The game draws at your monitor's size. F9 shows its performance panel.");
+                ui.label("Tequila keeps its picture settings in the game: press F10 for DLSS, frame generation, HDR, window mode and the rest. They are remembered between sessions. The game draws at your monitor's size. F9 shows its performance panel.");
                 ui.add_space(4.0);
                 changed |= ui
                     .checkbox(&mut self.cfg.rt.series_s, "Series S profile (lower resolution inside: faster, softer)")
@@ -1174,7 +1174,7 @@ impl App {
         let mut changed = false;
         if self.cfg.engine == Engine::Vodka {
             theme::card(ui, "Controls", |ui| {
-                ui.label("VODKA has mouse & keyboard and controllers built in. Change keys in the game: F10 > Key bindings.");
+                ui.label("Tequila has mouse & keyboard and controllers built in. Change keys in the game: F10 > Key bindings.");
             });
             ui.add_space(8.0);
             theme::card(ui, "Mods & mod menu (VISE)", |ui| self.ui_vise(ui));
@@ -1298,7 +1298,7 @@ impl App {
             for (name, mut on) in vise::plugins(&dir) {
                 let hint = match name.to_ascii_lowercase().as_str() {
                     "vise-menu.asi" => " - the mod menu (F4 / Insert)",
-                    "vise-mnk.asi" => " - VISE's own mouse & keyboard (off: VODKA has its own)",
+                    "vise-mnk.asi" => " - VISE's own mouse & keyboard (off: Tequila has its own)",
                     "vise-luau.asi" => " - runs the Luau scripts in scripts\\",
                     "vise-vfs.asi" => " - loose file mods from mods\\ and mods\\stream\\",
                     "hello.asi" => " - a sample",
@@ -1344,7 +1344,7 @@ impl App {
     /// SixM: pick the server the game joins (or none, and browse with F8 in game), and host one.
     fn ui_sixm(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        ui.label("FasterMP (formerly SixM; github.com/traidy2222/FasterMP, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with VODKA. In game, F8 opens the server browser and F9 the console.");
+        ui.label("FasterMP (formerly SixM; fastermp.app, GPL-3.0, built from source): online free roam, races and deathmatch with other players - everyone on their own PC with Tequila. In game, F8 opens the server browser and F9 the console.");
         if !sixm::installed() {
             ui.label(RichText::new("sixm\\sixm_host.dll and sixm\\sixm.dll are not in this folder.").color(theme::TEXT_DIM));
             return false;

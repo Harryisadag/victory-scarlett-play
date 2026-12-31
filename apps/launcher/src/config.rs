@@ -21,8 +21,9 @@ pub enum Engine {
     /// Kemerd/VIctory-NVIDIA-RT (`victory-rt\victory.exe`, its `play` command): DLSS, frame generation, Reflex,
     /// HDR10, ultrawide; its own F1 menu in the game.
     NvidiaRt,
-    /// skuza-oss/vodka (`vodka\vodka.exe`, larp lineage, GPL-3): about twice NVIDIA-RT's frame rate on the player's
-    /// RTX 5070 Ti (2026-12-12); its own F10 menu (DLSS, frame generation, controls), mods through VISE.
+    /// The larp-line layer in `vodka\`: recompdev/tequila (`tequila.exe`, GPL-3) since 0.7.0, skuza-oss/vodka before
+    /// (gone from GitHub 2026-12-22; the name stays so saved settings keep their choice). Its own F10 menu (DLSS,
+    /// frame generation, controls), mods through VISE.
     Vodka,
 }
 

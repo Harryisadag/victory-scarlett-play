@@ -1,4 +1,6 @@
-//! The VODKA game layer (github.com/skuza-oss/vodka, GPL-3, a fork of CNF's larp): `vodka.exe run <game> --execute`.
+//! The game layer: Tequila (github.com/recompdev/tequila, GPL-3, VODKA's successor in CNF's larp line; `tequila.exe`)
+//! or, in installs from before 0.7.0, VODKA (`vodka.exe`, removed from GitHub in December 2026). Both take
+//! `run <game> --execute` and the same `LARP_*` settings, so the rest of this file serves either.
 //! Its picture, frame generation and control choices are its own F10 menu's (kept in `settings.ini` beside the
 //! saves), so the launcher passes only where things live and which console. Its runtimes (Microsoft's D3D12 Agility
 //! SDK, NVIDIA's DLSS and Streamline) come from their makers through VODKA's own `scripts\get-runtimes.ps1`, which
@@ -9,18 +11,43 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `vodka\vodka.exe` beside the launcher (release zip), or `VSP_VODKA_EXE` (development).
+/// `vodka\tequila.exe` (or an older install's `vodka\vodka.exe`) beside the launcher, or `VSP_VODKA_EXE` (development).
 pub fn exe() -> Option<PathBuf> {
     let named = std::env::var_os("VSP_VODKA_EXE").map(PathBuf::from);
-    let beside = std::env::current_exe().ok().and_then(|me| me.parent().map(|d| d.join("vodka").join("vodka.exe")));
+    let beside = std::env::current_exe().ok().and_then(|me| me.parent().and_then(|d| engine_in(&d.join("vodka"))));
     named.into_iter().chain(beside).find(|p| p.is_file())
+}
+
+/// The engine in a folder: Tequila first, else VODKA.
+fn engine_in(dir: &Path) -> Option<PathBuf> {
+    ["tequila.exe", "vodka.exe"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
+/// Tequila (not VODKA): its `prepare-shaders` takes no `--console`.
+fn is_tequila(exe: &Path) -> bool {
+    exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("tequila"))
+}
+
+/// The shader cache: each engine translates in its own way, so VR (still VODKA) and Whiskey keep their own beside
+/// the main engine's. VR shared the main one while that was VODKA too.
+fn cache_dir(exe: &Path, cfg: &Config) -> PathBuf {
+    let main = config::vodka_cache_dir();
+    if cfg.coop {
+        main
+    } else if cfg.vr {
+        if is_tequila(exe) { main.with_file_name("cache-vr") } else { main }
+    } else if cfg.whiskey {
+        main.with_file_name("cache-whiskey")
+    } else {
+        main
+    }
 }
 
 /// The co-op build (`vodka-coop\vodka.exe` beside the `vodka` folder): VODKA with vyksav/4PlayersCoop's host
 /// changes, its ScriptHook VI core and co-op plugin in `vodka-coop\runtime\shvi`. Its own folder keeps VISE's
 /// `xinput1_4.dll` out of co-op sessions.
 pub fn coop_exe(exe: &Path) -> Option<PathBuf> {
-    Some(exe.parent()?.parent()?.join("vodka-coop").join("vodka.exe")).filter(|p| p.is_file())
+    engine_in(&exe.parent()?.parent()?.join("vodka-coop"))
 }
 
 /// Whiskey (`vodka\whiskey.exe`, nerofrizzy/Whiskey: VODKA v0.7.0 plus sunlight-shadow and pipeline fixes) shares the
@@ -126,8 +153,7 @@ pub fn prepared_marker(exe: &Path, cfg: &Config) -> PathBuf {
     let vr = if !cfg.coop && cfg.vr { vr_exe(exe) } else { None };
     // By content: an update gives every file a new date, also a vodka.exe that did not change.
     let stamp = std::fs::read(vr.as_deref().unwrap_or(exe)).map(|b| Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default();
-    let cache = if !cfg.coop && !cfg.vr && cfg.whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
-    cache.join(format!("prepared-{stamp}"))
+    cache_dir(exe, cfg).join(format!("prepared-{stamp}"))
 }
 
 fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
@@ -136,7 +162,7 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
     let vr = !cfg.coop && cfg.vr;
     let whiskey = !cfg.coop && !vr && cfg.whiskey;
     let run = if cfg.coop {
-        coop_exe(exe).ok_or("the co-op build (vodka-coop\\vodka.exe) is not in this folder")?
+        coop_exe(exe).ok_or("the co-op build (vodka-coop\\tequila.exe) is not in this folder")?
     } else if vr {
         vr_exe(exe).ok_or("VR (vodka\\vodka-vr.exe and openxr_loader.dll) is not in this folder")?
     } else if whiskey {
@@ -155,13 +181,11 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
     } else {
         cmd.arg("run").arg(crate::game::game_exe(game_dir)).arg("--execute");
     }
-    // (Whiskey, a 0.7.0 fork, has no --console for prepare-shaders.)
-    if cfg.rt.series_s && !(prepare && whiskey) {
+    // (Whiskey, a 0.7.0 fork, and Tequila have no --console for prepare-shaders.)
+    if cfg.rt.series_s && !(prepare && (whiskey || is_tequila(&run))) {
         cmd.args(["--console", "series-s"]);
     }
-    // Whiskey's translated shaders differ, so it keeps its own cache instead of evicting VODKA's.
-    let cache = if whiskey { config::vodka_cache_dir().with_file_name("cache-whiskey") } else { config::vodka_cache_dir() };
-    cmd.env("LARP_DATA_DIR", config::saves_dir()).env("LARP_CACHE_DIR", cache);
+    cmd.env("LARP_DATA_DIR", config::saves_dir()).env("LARP_CACHE_DIR", cache_dir(exe, cfg));
     // The Series X title draws at 4K whatever the monitor: the monitor's own size, where VODKA offers it. Not in VR:
     // the headset shows the picture, and a monitor's size gives it fewer pixels or the wrong shape (vodka-vr 96b62a4).
     if !vr
@@ -402,6 +426,30 @@ mod tests {
         let env = |k: &str| cmd.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
         assert_eq!(env("LARP_SHADER_REPLACE"), Some(root.join(r"vodka\whiskey-shader-replace")));
         assert_eq!(env("LARP_CACHE_DIR"), Some(config::home().join("cache-whiskey")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tequila_comes_first_prepares_without_a_console_and_vr_keeps_its_own_cache() {
+        let root = std::env::temp_dir().join(format!("vsp-tequila-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in [r"vodka\vodka.exe", r"vodka\tequila.exe", r"vodka\vodka-vr.exe", r"vodka\openxr_loader.dll", r"vodka-coop\tequila.exe"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        let exe = engine_in(&root.join("vodka")).unwrap();
+        assert_eq!(exe, root.join(r"vodka\tequila.exe"), "Tequila over a leftover vodka.exe");
+        assert_eq!(coop_exe(&exe), Some(root.join(r"vodka-coop\tequila.exe")));
+        let mut cfg = Config { game_dir: Some(PathBuf::from(r"D:\Game")), ..Config::default() };
+        cfg.rt.series_s = true;
+        assert!(!prepare_command(&exe, &cfg).unwrap().get_args().any(|a| a == "--console"), "Tequila's prepare has no --console");
+        assert!(play_command(&exe, &cfg).unwrap().get_args().any(|a| a == "series-s"), "but its run does");
+        let cache = |c: &Config| play_command(&exe, c).unwrap().get_envs().find(|(k, _)| *k == "LARP_CACHE_DIR").and_then(|(_, v)| v).map(PathBuf::from);
+        assert_eq!(cache(&cfg), Some(config::vodka_cache_dir()));
+        let vr = Config { vr: true, ..cfg.clone() };
+        assert_eq!(cache(&vr), Some(config::vodka_cache_dir().with_file_name("cache-vr")), "VR is VODKA: not Tequila's cache");
+        assert!(prepare_command(&exe, &vr).unwrap().get_args().any(|a| a == "series-s"), "VODKA's prepare keeps --console");
+        assert!(prepared_marker(&exe, &vr).starts_with(config::vodka_cache_dir().with_file_name("cache-vr")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

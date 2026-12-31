@@ -7,12 +7,12 @@
 #
 # The version is apps\launcher\Cargo.toml's. The zip holds Launcher.exe, victory\victory.exe (Scarlett, diagnostics
 # build, the one Scarlett's figures are measured with), victory-rt\victory.exe (NVIDIA-RT: Kemerd/VIctory-NVIDIA-RT,
-# this repository's branch `engine-rt`, release build), vodka\ (VODKA: skuza-oss/vodka built unmodified from a
-# release tag, with its shader-replace folder and its runtime downloader), LICENSE and README.txt. Never anything from the game, and
+# this repository's branch `engine-rt`, release build), vodka\ (Tequila: recompdev/tequila with our two changes,
+# built from a tag, with its runtime downloader; the folder keeps its old name so installs update in place), LICENSE and README.txt. Never anything from the game, and
 # nothing of NVIDIA's (the launcher fetches DLSS from NVIDIA on the player's PC).
 #   -RtTree <folder>   a checkout of branch engine-rt (default: a worktree ..\vsp-engine-rt, made if missing)
-#   -VodkaTree <folder> a clean checkout of our VODKA branch at a tag (default: ..\ext\vodka-coop: VODKA plus the co-op
-#                       host and the title DLL overlay TrueKeys loads through); its source goes on the release; GPL-3
+#   -TequilaTree <folder> a clean checkout of our Tequila branch at a tag (default: ..\ext\tequila-110: Tequila plus the
+#                       co-op host and the title DLL overlay TrueKeys loads through); its source goes on the release; GPL-3
 #                       asks that the release name the exact source, so an untagged or changed checkout is refused
 #   -WhiskeyTree <folder> nerofrizzy/Whiskey's whiskey-source.zip, extracted (only when given;
 #                       off by default); built unmodified into vodka\whiskey.exe with its own whiskey-shader-replace
@@ -21,7 +21,7 @@
 #   -TruekeysDir <folder> the TrueKeys files to ship (default: the live copy's, dist\victory-scarlett-play\truekeys)
 # Run from a git worktree, the live copy is the main checkout's and the zip lands in the worktree's own dist.
 param([switch] $Publish, [string] $Relay = $(if ($env:VSP_RELAY) { $env:VSP_RELAY } else { 'https://victory-scarlett-relay.htspam1.workers.dev' }), [string] $Notes = '',
-    [string] $RtTree = '', [string] $VodkaTree = '', [string] $WhiskeyTree = '',
+    [string] $RtTree = '', [string] $TequilaTree = '', [string] $WhiskeyTree = '',
     [string] $VrTree = '', [string] $OpenXrTree = '', [string] $SixmDir = '', [string] $TruekeysDir = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -72,24 +72,26 @@ $env:CARGO_TARGET_DIR = $savedTarget
 Pop-Location
 if (-not $ok) { throw 'NVIDIA-RT build failed' }
 
-# VODKA, unmodified, from a release tag, into a target folder of its own (as its own release script builds it).
-if (-not $VodkaTree) { $VodkaTree = Join-Path (Split-Path $root) 'ext\vodka-coop' }
-$vodkaTarget = "$target-vodka"
-Push-Location $VodkaTree
+# Tequila with our changes, from a tag, into a target folder of its own (classic engine, as `cargo build -p larp` makes it).
+if (-not $TequilaTree) { $TequilaTree = Join-Path (Split-Path $root) 'ext\tequila-110' }
+$vodkaTarget = "$target-tequila"
+Push-Location $TequilaTree
 # (cmd: Windows PowerShell 5.1 with Stop turns a native program's stderr into a terminating error.)
 $vodkaTag = cmd /c "git describe --exact-match --tags HEAD 2>nul"
 $vodkaCommit = git rev-parse HEAD
 $dirty = git status --porcelain
-if (-not $vodkaTag -or $dirty) { Pop-Location; throw "$VodkaTree must be a clean checkout of a VODKA release tag" }
+if (-not $vodkaTag -or $dirty) { Pop-Location; throw "$TequilaTree must be a clean checkout of a Tequila tag" }
 $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; RUSTFLAGS = $env:RUSTFLAGS; DXC = $env:DXC }
 $env:CARGO_TARGET_DIR = $vodkaTarget
 $env:RUSTFLAGS = "-C target-cpu=x86-64-v3 $remap"
 if (-not $env:DXC -and (Test-Path 'C:\dev\dxc\bin\x64\dxc.exe')) { $env:DXC = 'C:\dev\dxc\bin\x64\dxc.exe' }
-cargo build --release --locked -p larp --bin vodka
+$env:TEQUILA_BUILD_ID = $vodkaTag.TrimStart('v')
+cargo build --release --locked -p larp --bin tequila
 $ok = $LASTEXITCODE -eq 0
+Remove-Item Env:TEQUILA_BUILD_ID
 foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] -ErrorAction SilentlyContinue; if (-not $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
 Pop-Location
-if (-not $ok) { throw 'VODKA build failed' }
+if (-not $ok) { throw 'Tequila build failed' }
 
 # VR (BVRMods/vodka-vr merged with our VODKA, GPL-3), a clean checkout of a tag, and Khronos' OpenXR loader built from
 # source (Apache-2.0). Its shader-replace is ours plus a `vr` subfolder, so the one folder serves both programs.
@@ -141,21 +143,23 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'victory-rt') | Out-Null
 Copy-Item (Join-Path $rtTarget 'release\victory.exe') (Join-Path $stage 'victory-rt\victory.exe')
 $vodka = Join-Path $stage 'vodka'
 New-Item -ItemType Directory -Force (Join-Path $vodka 'scripts') | Out-Null
-Copy-Item (Join-Path $vodkaTarget 'release\vodka.exe') $vodka
+Copy-Item (Join-Path $vodkaTarget 'release\tequila.exe') $vodka
+# (Its build.rs stages them beside a target folder of our own, as VODKA's did; retired ones are skipped at run time.)
 Copy-Item -Recurse (Join-Path $vodkaTarget 'release\shader-replace') $vodka
-Copy-Item (Join-Path $VodkaTree 'scripts\get-runtimes.ps1') (Join-Path $vodka 'scripts')
+Copy-Item (Join-Path $TequilaTree 'scripts\get-runtimes.ps1') (Join-Path $vodka 'scripts')
 # Our own VISE scripts (loaded from vodka\scripts once VISE is installed).
 Copy-Item (Join-Path $root 'mods\*.luau') (Join-Path $vodka 'scripts')
 # Other people's VISE scripts, with their licences: off until the player switches one on in the launcher.
 Copy-Item -Recurse (Join-Path $root 'mods\optional') (Join-Path $vodka 'scripts\.disabled')
-Copy-Item (Join-Path $VodkaTree 'LICENSE') (Join-Path $vodka 'LICENSE-VODKA.txt')
-"VODKA by skuza (https://github.com/skuza-oss/vodka) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page." |
+Copy-Item (Join-Path $TequilaTree 'LICENSE') (Join-Path $vodka 'LICENSE-Tequila.txt')
+Copy-Item (Join-Path $TequilaTree 'ATTRIBUTION.md') (Join-Path $vodka 'ATTRIBUTION-Tequila.md')
+"tequila.exe: Tequila (https://github.com/recompdev/tequila) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is tequila-source.zip on this release's page." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
 Copy-Item (Join-Path $vrTarget 'release\vodka.exe') (Join-Path $vodka 'vodka-vr.exe')
 Copy-Item -Recurse (Join-Path $vrTarget 'release\shader-replace\vr') (Join-Path $vodka 'shader-replace')
 Copy-Item $openXrLoader $vodka
 Copy-Item (Join-Path $OpenXrTree 'LICENSE') (Join-Path $vodka 'LICENSE-OpenXR.txt')
-"vodka-vr.exe: BVRMods/vodka-vr (https://github.com/BVRMods/vodka-vr) merged with the VODKA above, tag $vrTag (commit $vrCommit). GPL-3.0-or-later: the complete source is vodka-vr-source.zip on this release's page. openxr_loader.dll: Khronos' OpenXR loader (Apache-2.0), built from https://github.com/KhronosGroup/OpenXR-SDK at release-1.1.65." |
+"vodka-vr.exe: BVRMods/vodka-vr (https://github.com/BVRMods/vodka-vr) merged with our VODKA 0.8.1, tag $vrTag (commit $vrCommit). GPL-3.0-or-later: the complete source is vodka-vr-source.zip on this release's page. openxr_loader.dll: Khronos' OpenXR loader (Apache-2.0), built from https://github.com/KhronosGroup/OpenXR-SDK at release-1.1.65." |
     Add-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
 if ($whiskey) {
     Copy-Item (Join-Path $whiskeyTarget 'release\whiskey.exe') $vodka
@@ -176,7 +180,7 @@ victory-scarlett-play $version
 
 1. Unzip this folder anywhere (not inside your game folder).
 2. Run Launcher.exe and pick the folder of your own game dump (the one with game_scarlett_master.exe).
-3. The game layer is VODKA (the fastest). Let it download Microsoft's Direct3D 12 runtime and NVIDIA's DLSS
+3. The game layer is Tequila (the fastest). Let it download Microsoft's Direct3D 12 runtime and NVIDIA's DLSS
    once (the button on the Play page). Its first start builds every shader behind the loading screens: about
    40 minutes, once; after that it starts in about a minute. In the game, F10 is its settings menu (picture,
    DLSS, frame generation, controls) and F9 its performance panel.
@@ -187,20 +191,21 @@ victory-scarlett-play $version
 No game files are included. Source code (GPL-3.0-or-later): https://github.com/Harryisadag/victory-scarlett-play
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'README.txt')
 
-# One VODKA build for solo and co-op (the co-op code runs only with VICTORY_SCRIPTHOOK=1).
-Copy-Item -Force (Join-Path $vodka 'vodka.exe') (Join-Path $stage 'vodka-coop\vodka.exe')
+# One Tequila build for solo and co-op (the co-op code runs only with VICTORY_SCRIPTHOOK=1); not the live copy's VODKA.
+Remove-Item -Force (Join-Path $stage 'vodka-coop\vodka.exe') -ErrorAction SilentlyContinue
+Copy-Item -Force (Join-Path $vodka 'tequila.exe') (Join-Path $stage 'vodka-coop\tequila.exe')
 $coopSource = Join-Path $stage 'vodka-coop\SOURCE.txt'
 $shvi = @(Get-Content -Encoding UTF8 $coopSource | Where-Object { $_ -like 'ScriptHook VI core*' })
 if (-not $shvi) { throw 'vodka-coop\SOURCE.txt does not name the ScriptHook VI source' }
-@("vodka.exe: the same file as vodka\vodka.exe, tag $vodkaTag (commit $vodkaCommit). GPL-3.0-or-later: the complete source is vodka-source.zip on this release's page.") + $shvi |
+@("tequila.exe: the same file as vodka\tequila.exe, tag $vodkaTag (commit $vodkaCommit). GPL-3.0-or-later: the complete source is tequila-source.zip on this release's page.") + $shvi |
     Set-Content -Encoding utf8 $coopSource
 # Nothing built here may carry the Windows user's folder (see $remap; prebuilt SixM, TrueKeys and co-op files too).
 $latin1 = [Text.Encoding]::GetEncoding(28591)
 $named = Get-ChildItem -Recurse -File $stage -Include *.exe, *.dll, *.asi | Where-Object { $latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
 if ($named) { throw "these hold the path of your user folder; rebuild them with $remap`: $($named.FullName -join ', ')" }
-$vodkaSource = Join-Path $root 'dist\vodka-source.zip'
-git -C $VodkaTree archive --format=zip --prefix="vodka-$vodkaTag/" -o $vodkaSource HEAD
-if ($LASTEXITCODE -ne 0) { throw 'VODKA source archive failed' }
+$vodkaSource = Join-Path $root 'dist\tequila-source.zip'
+git -C $TequilaTree archive --format=zip --prefix="tequila-$vodkaTag/" -o $vodkaSource HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Tequila source archive failed' }
 $vrSource = Join-Path $root 'dist\vodka-vr-source.zip'
 git -C $VrTree archive --format=zip --prefix="vodka-vr-$vrTag/" -o $vrSource HEAD
 if ($LASTEXITCODE -ne 0) { throw 'VR source archive failed' }
