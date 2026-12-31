@@ -256,22 +256,16 @@ impl App {
         if app.cfg.engine == Engine::NvidiaRt && app.cfg.rt.shader_gen < SHADER_GEN {
             app.rt_preload = true;
         }
-        // DLSS, Reflex and NVIDIA-RT's frame pipeline are NVIDIA's: an AMD card starts on Scarlett (its AMD preset).
-        if first_start && app.hw.vendor == hardware::Vendor::Amd {
-            app.cfg.engine = Engine::Scarlett;
-            app.cfg.save();
-        }
         // A first start: NVIDIA-RT's settings from the preset this PC gets (8 GB cards, CPU-limited, mid, high-end).
         if first_start {
             pcpresets::pick(&app.hw).apply_for(&mut app.cfg.rt, app.hw.screen.1);
             app.cfg.save();
         }
-        // A saved choice of a layer this folder does not have falls back to the next one there.
-        if app.cfg.engine == Engine::Vodka && app.vodka_exe.is_none() {
-            app.cfg.engine = Engine::NvidiaRt;
-        }
-        if app.cfg.engine == Engine::NvidiaRt && app.rt_exe.is_none() {
-            app.cfg.engine = Engine::Scarlett;
+        // Since 0.7.0 Tequila is the only layer offered (Scarlett and NVIDIA-RT had no updates in months): a saved
+        // choice of either moves to it. shortcut: their code is still here, unused; delete it in a cleanup.
+        if app.cfg.engine != Engine::Vodka {
+            app.cfg.engine = Engine::Vodka;
+            app.cfg.save();
         }
         app.record_opening = !jobs::recorded(&app.cfg);
         if app.cfg.check_updates {
@@ -810,36 +804,6 @@ impl App {
                     }
                 }
             });
-            let mut changed = false;
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Layer:");
-                    let r = ui
-                        .add_enabled(self.vodka_exe.is_some(), egui::RadioButton::new(self.cfg.engine == Engine::Vodka, "Tequila (recommended)"))
-                        .on_hover_text("skuza-oss/vodka: about twice NVIDIA-RT's frame rate on an RTX 5070 Ti. F10 in the game is its settings menu (picture, DLSS, frame generation, controls), F9 its performance panel. Mods and the mod menu: VISE, on the Controls & mods page. Its first start builds every shader behind the loading screens (about 40 minutes, once).")
-                        .on_disabled_hover_text("vodka\\vodka.exe is not in this folder");
-                    if r.clicked() && self.cfg.engine != Engine::Vodka {
-                        self.cfg.engine = Engine::Vodka;
-                        changed = true;
-                    }
-                    let rt_there = self.rt_exe.is_some();
-                    let r = ui
-                        .add_enabled(rt_there, egui::RadioButton::new(self.cfg.engine == Engine::NvidiaRt, "NVIDIA-RT"))
-                        .on_hover_text("A faster frame pipeline, DLSS, frame generation up to 6x, Reflex, HDR10, 21:9 and 32:9. F1 in the game is its settings menu, F3 its stats. No setup: the first session translates as it goes.")
-                        .on_disabled_hover_text("victory-rt\\victory.exe is not in this folder");
-                    if r.clicked() && self.cfg.engine != Engine::NvidiaRt {
-                        self.cfg.engine = Engine::NvidiaRt;
-                        changed = true;
-                    }
-                    changed |= ui
-                        .radio_value(&mut self.cfg.engine, Engine::Scarlett, "Scarlett")
-                        .on_hover_text("Op-lite/victory-scarlett with this project's fixes: records the opening so faces and scenes come out right. Slower on NVIDIA cards; the one for AMD cards")
-                        .changed();
-                });
-            });
-            if changed {
-                self.cfg.save();
-            }
             if self.cfg.engine == Engine::NvidiaRt {
                 let rt = &self.cfg.rt;
                 let fg = if rt.framegen > 1 { format!("frame generation {}x", rt.framegen) } else { "no frame generation".into() };

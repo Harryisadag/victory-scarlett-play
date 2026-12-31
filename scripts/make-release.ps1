@@ -5,12 +5,9 @@
 #   .\scripts\make-release.ps1 -Publish        ... and create the GitHub release v<version> with both files
 #   -Relay https://...workers.dev              the report relay's address (default: this project's relay; '' = reports off)
 #
-# The version is apps\launcher\Cargo.toml's. The zip holds Launcher.exe, victory\victory.exe (Scarlett, diagnostics
-# build, the one Scarlett's figures are measured with), victory-rt\victory.exe (NVIDIA-RT: Kemerd/VIctory-NVIDIA-RT,
-# this repository's branch `engine-rt`, release build), vodka\ (Tequila: recompdev/tequila with our two changes,
+# The version is apps\launcher\Cargo.toml's. The zip holds Launcher.exe, vodka\ (Tequila: recompdev/tequila with our two changes,
 # built from a tag, with its runtime downloader; the folder keeps its old name so installs update in place), LICENSE and README.txt. Never anything from the game, and
 # nothing of NVIDIA's (the launcher fetches DLSS from NVIDIA on the player's PC).
-#   -RtTree <folder>   a checkout of branch engine-rt (default: a worktree ..\vsp-engine-rt, made if missing)
 #   -TequilaTree <folder> a clean checkout of our Tequila branch at a tag (default: ..\ext\tequila-110: Tequila plus the
 #                       co-op host and the title DLL overlay TrueKeys loads through); its source goes on the release; GPL-3
 #                       asks that the release name the exact source, so an untagged or changed checkout is refused
@@ -21,7 +18,7 @@
 #   -TruekeysDir <folder> the TrueKeys files to ship (default: the live copy's, dist\victory-scarlett-play\truekeys)
 # Run from a git worktree, the live copy is the main checkout's and the zip lands in the worktree's own dist.
 param([switch] $Publish, [string] $Relay = $(if ($env:VSP_RELAY) { $env:VSP_RELAY } else { 'https://victory-scarlett-relay.htspam1.workers.dev' }), [string] $Notes = '',
-    [string] $RtTree = '', [string] $TequilaTree = '', [string] $WhiskeyTree = '',
+    [string] $TequilaTree = '', [string] $WhiskeyTree = '',
     [string] $VrTree = '', [string] $OpenXrTree = '', [string] $SixmDir = '', [string] $TruekeysDir = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -49,28 +46,10 @@ if ("$env:RUSTFLAGS" -notlike "*$remap*") { $env:RUSTFLAGS = "$env:RUSTFLAGS $re
 if ($Relay) { $env:VSP_RELAY = $Relay } else { Remove-Item Env:VSP_RELAY -ErrorAction SilentlyContinue }
 cargo xtask policy
 if ($LASTEXITCODE -ne 0) { throw 'asset policy failed' }
-cargo build --profile diag -p victory --features diagnostics --locked
-if ($LASTEXITCODE -ne 0) { throw 'victory build failed' }
 cargo build --release -p launcher --locked
 if ($LASTEXITCODE -ne 0) { throw 'launcher build failed' }
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
-
-# NVIDIA-RT, from branch engine-rt, into a target folder of its own (its crates share names with Scarlett's).
-if (-not $RtTree) {
-    $RtTree = Join-Path (Split-Path $root) 'vsp-engine-rt'
-    if (-not (Test-Path $RtTree)) { git worktree add $RtTree engine-rt; if ($LASTEXITCODE -ne 0) { throw 'no engine-rt worktree' } }
-}
-$rtTarget = "$target-rt"
-$savedTarget = $env:CARGO_TARGET_DIR
-Push-Location $RtTree
-$env:CARGO_TARGET_DIR = $rtTarget
-cargo xtask policy
-$ok = $LASTEXITCODE -eq 0
-if ($ok) { cargo build --release -p victory --locked; $ok = $LASTEXITCODE -eq 0 }
-$env:CARGO_TARGET_DIR = $savedTarget
-Pop-Location
-if (-not $ok) { throw 'NVIDIA-RT build failed' }
 
 # Tequila with our changes, from a tag, into a target folder of its own (classic engine, as `cargo build -p larp` makes it).
 if (-not $TequilaTree) { $TequilaTree = Join-Path (Split-Path $root) 'ext\tequila-110' }
@@ -137,10 +116,6 @@ $stageRoot = Join-Path $root 'dist\stage'
 $stage = Join-Path $stageRoot 'victory-scarlett-play'
 Remove-Item -Recurse -Force $stageRoot -ErrorAction SilentlyContinue
 if (Test-Path $stageRoot) { throw "could not clear $stageRoot (a file in it is in use)" }
-New-Item -ItemType Directory -Force (Join-Path $stage 'victory') | Out-Null
-Copy-Item (Join-Path $target 'diag\victory.exe') (Join-Path $stage 'victory\victory.exe')
-New-Item -ItemType Directory -Force (Join-Path $stage 'victory-rt') | Out-Null
-Copy-Item (Join-Path $rtTarget 'release\victory.exe') (Join-Path $stage 'victory-rt\victory.exe')
 $vodka = Join-Path $stage 'vodka'
 New-Item -ItemType Directory -Force (Join-Path $vodka 'scripts') | Out-Null
 Copy-Item (Join-Path $vodkaTarget 'release\tequila.exe') $vodka
@@ -185,7 +160,6 @@ victory-scarlett-play $version
    40 minutes, once; after that it starts in about a minute. In the game, F10 is its settings menu (picture,
    DLSS, frame generation, controls) and F9 its performance panel.
    Mods and the mod menu: Controls & mods > Install VISE, then F4 or Insert in the game.
-   NVIDIA-RT and Scarlett are still there on the Play page; on an AMD card the launcher picks Scarlett.
 4. Press Play, then A / Enter on the start screen.
 
 No game files are included. Source code (GPL-3.0-or-later): https://github.com/Harryisadag/victory-scarlett-play
