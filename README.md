@@ -11,6 +11,11 @@ keeps it up to date.
 
 ## What's in it
 
+- **Since 0.7.0 the default game layer is [Tequila](https://github.com/recompdev/tequila)** (GPL-3.0, built from
+  source with two changes of ours: the co-op host and a title DLL overlay folder for TrueKeys), in `vodka\` beside the
+  launcher. Online play is [FasterMP](https://fastermp.app) build 213 (GPL-3.0, built from
+  [its source](https://git.gtahub.st/FasterMP/FasterMP) with our server modes, jobs, places, emotes, races and hit checks).
+  VR stays on VODKA 0.8.1. The sections below describe the older layers, which are still in the launcher.
 - The game layer: [Op-lite/victory-scarlett](https://github.com/Op-lite/victory-scarlett) `scarlett-fox` @ `835ca60`,
   exactly, with its full history, plus:
   - the RTX 50-series shader fix (Xid 13; fxceless/victory-fork#1006, port of Marvisak/VIctory#2143),
