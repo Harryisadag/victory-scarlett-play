@@ -228,7 +228,9 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
         && let Some(mods) = crate::sixm::online(dir, !cfg.sixm_server.trim().is_empty())?
     {
         crate::sixm::write_settings(&cfg.sixm_server, &cfg.sixm_name)?;
-        cmd.env("LARP_MODS_DIR", mods).env("SIXM_CLIENT_DLL", crate::sixm::client_dll());
+        // Tequila's trigger rumble hooks the game's script update first, and FasterMP's host then refuses to install
+        // (2026-12-31: "the script update ... was not detoured"). Runtime-only: the shader cache is not keyed by it.
+        cmd.env("LARP_MODS_DIR", mods).env("SIXM_CLIENT_DLL", crate::sixm::client_dll()).env("LARP_IMPULSE_TRIGGERS", "0");
     }
     if let Some(mods) = &story {
         // Two script hooks at once clash.

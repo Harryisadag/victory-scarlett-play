@@ -92,11 +92,47 @@ fn setup_cli(args: &[String]) -> ! {
 /// is translated again): 1 = v0.2.2 and earlier, 2 = v0.2.3 (trustno1's translator of 2026-11-29: trees, wave64).
 pub const SHADER_GEN: u32 = 2;
 
+fn play_cli() -> i32 {
+    let cfg = Config::load();
+    let run = || -> Result<i32, String> {
+        let exe = vodka::exe().ok_or("no vodka\\tequila.exe beside the launcher")?;
+        if !vodka::prepared_marker(&exe, &cfg).exists() {
+            return Err("shaders not prepared yet: press Play in the launcher once".into());
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let log = config::logs_dir().join(format!("game-{stamp}.log"));
+        println!("{}", log.display());
+        let watch = Arc::new(Mutex::new(game::Watch::default()));
+        let mut cmd = vodka::play_command(&exe, &cfg)?;
+        // Tequila's scripted pad for runs nobody plays (play_command drops the LARP_* we were started with).
+        if let Some(script) = std::env::var_os("VSP_INPUT_SCRIPT") {
+            cmd.env("LARP_INPUT_SCRIPT", script);
+        }
+        // A/B runs: `VSP_LARP_<name>` reaches the game as `LARP_<name>`.
+        for (k, v) in std::env::vars() {
+            if let Some(name) = k.strip_prefix("VSP_LARP_") {
+                cmd.env(format!("LARP_{name}"), v);
+            }
+        }
+        let mut child = game::spawn_logged(cmd, log, watch, None).map_err(|e| e.to_string())?;
+        Ok(child.wait().map_err(|e| e.to_string())?.code().unwrap_or(1))
+    };
+    run().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        2
+    })
+}
+
 fn main() -> eframe::Result<()> {
     update::tidy();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--setup") {
         setup_cli(&args);
+    }
+    // `--play`: the Tequila/VODKA session the Play button starts, with the saved settings, without a window (unattended
+    // tests). Only once its shaders were prepared: the button's first-start preparation is not repeated here.
+    if args.iter().any(|a| a == "--play") {
+        std::process::exit(play_cli());
     }
     // `--mute <pid>` / `--unmute <pid>`: that process's sound off or on (quiet test runs); no window.
     if let Some(i) = args.iter().position(|a| a == "--mute" || a == "--unmute") {
