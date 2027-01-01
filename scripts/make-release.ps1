@@ -73,7 +73,7 @@ Pop-Location
 if (-not $ok) { throw 'Tequila build failed' }
 
 # VR (BVRMods/vodka-vr merged with our VODKA, GPL-3), a clean checkout of a tag, and Khronos' OpenXR loader built from
-# source (Apache-2.0). Its shader-replace is ours plus a `vr` subfolder, so the one folder serves both programs.
+# source (Apache-2.0). Its shader-replace goes to vodka\vr-shader-replace.
 if (-not $VrTree) { $VrTree = Join-Path (Split-Path $root) 'ext\vodka-vr-081' }
 if (-not $OpenXrTree) { $OpenXrTree = Join-Path (Split-Path $root) 'ext\openxr-sdk' }
 $vrTarget = "$target-vodka-vr"
@@ -131,7 +131,8 @@ Copy-Item (Join-Path $TequilaTree 'ATTRIBUTION.md') (Join-Path $vodka 'ATTRIBUTI
 "tequila.exe: Tequila (https://github.com/recompdev/tequila) with victory-scarlett-play's changes, tag $vodkaTag (commit $vodkaCommit): the co-op host ported from vyksav/4PlayersCoop and a title DLL overlay folder. GPL-3.0-or-later: the complete source is tequila-source.zip on this release's page." |
     Set-Content -Encoding utf8 (Join-Path $vodka 'SOURCE.txt')
 Copy-Item (Join-Path $vrTarget 'release\vodka.exe') (Join-Path $vodka 'vodka-vr.exe')
-Copy-Item -Recurse (Join-Path $vrTarget 'release\shader-replace\vr') (Join-Path $vodka 'shader-replace')
+# VR is VODKA 0.8.1-based: its own complete set, not Tequila's (499 of the files differ).
+Copy-Item -Recurse (Join-Path $vrTarget 'release\shader-replace') (Join-Path $vodka 'vr-shader-replace')
 Copy-Item $openXrLoader $vodka
 Copy-Item (Join-Path $OpenXrTree 'LICENSE') (Join-Path $vodka 'LICENSE-OpenXR.txt')
 "vodka-vr.exe: BVRMods/vodka-vr (https://github.com/BVRMods/vodka-vr) merged with our VODKA 0.8.1, tag $vrTag (commit $vrCommit). GPL-3.0-or-later: the complete source is vodka-vr-source.zip on this release's page. openxr_loader.dll: Khronos' OpenXR loader (Apache-2.0), built from https://github.com/KhronosGroup/OpenXR-SDK at release-1.1.65." |

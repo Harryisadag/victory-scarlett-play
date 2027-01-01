@@ -194,7 +194,8 @@ fn command(exe: &Path, cfg: &Config, prepare: bool) -> Result<Command, String> {
         cmd.env("LARP_RESOLUTION", size);
     }
     if vr {
-        cmd.env("LARP_VR", "1");
+        // vodka-vr is VODKA 0.8.1-based: Tequila's shader-replace files do not fit it.
+        cmd.env("LARP_VR", "1").env("LARP_SHADER_REPLACE", dir.join("vr-shader-replace"));
     }
     if whiskey {
         cmd.env("LARP_SHADER_REPLACE", dir.join("whiskey-shader-replace"));
@@ -402,7 +403,7 @@ mod tests {
         assert_eq!(cmd.get_program(), root.join(r"vodka\vodka-vr.exe"), "VR wins over Whiskey");
         let env = |c: &Command, k: &str| c.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(PathBuf::from);
         assert_eq!(env(&cmd, "LARP_VR"), Some("1".into()));
-        assert_eq!(env(&cmd, "LARP_SHADER_REPLACE"), None);
+        assert_eq!(env(&cmd, "LARP_SHADER_REPLACE"), Some(root.join(r"vodka\vr-shader-replace")));
         assert_eq!(env(&cmd, "LARP_RESOLUTION"), None, "the headset's picture, not the monitor's size");
         assert_eq!(env(&cmd, "LARP_CACHE_DIR"), Some(config::vodka_cache_dir()));
         assert_eq!(env(&play_command(&exe, &flat).unwrap(), "LARP_VR"), None, "never without the choice");
